@@ -8,6 +8,12 @@ dependencies = [
     "numpy>=1.26",
     "opencv-python>=4.9",
     "pyyaml>=6.0",
+    "protobuf>=5.0",
+]
+
+[dependency-groups]
+dev = [
+    "grpcio-tools>=1.60",
 ]
 
 [build-system]
