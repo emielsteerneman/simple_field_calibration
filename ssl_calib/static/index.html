@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>SSL calibration</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist+Mono:wght@200;300;400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div id="app">
+  <aside id="sidebar">
+    <header class="head">
+      <div class="head-title">surveyor</div>
+      <div class="head-sub">ssl single-image calibration / v0.1</div>
+    </header>
+
+    <section class="block">
+      <div class="block-label">field</div>
+      <select id="preset" class="select">
+        <option value="divA">division a</option>
+        <option value="divB" selected>division b</option>
+        <option value="custom">custom geometry</option>
+      </select>
+      <div id="custom-fields" class="custom-fields" hidden>
+        <div class="kv"><label for="cf_length">length</label><input id="cf_length" class="input" type="number"></div>
+        <div class="kv"><label for="cf_width">width</label><input id="cf_width" class="input" type="number"></div>
+        <div class="kv"><label for="cf_goal_width">goal_width</label><input id="cf_goal_width" class="input" type="number"></div>
+        <div class="kv"><label for="cf_defense_depth">defense_depth</label><input id="cf_defense_depth" class="input" type="number"></div>
+        <div class="kv"><label for="cf_defense_width">defense_width</label><input id="cf_defense_width" class="input" type="number"></div>
+        <div class="kv"><label for="cf_penalty_mark">penalty_mark</label><input id="cf_penalty_mark" class="input" type="number"></div>
+      </div>
+    </section>
+
+    <section class="block">
+      <div class="block-label">solve</div>
+      <div class="actions">
+        <button id="calibrate" class="action action-primary">
+          <span>calibrate</span><span class="action-glyph">→</span>
+        </button>
+        <button id="save" class="action" disabled>
+          <span>save yaml</span><span class="action-glyph">↓</span>
+        </button>
+      </div>
+      <div id="status" class="status">place at least four points · calibrate</div>
+    </section>
+
+    <section class="block block-grow">
+      <div class="block-label">points <span class="block-count" id="point-count">0</span></div>
+      <div id="points" class="points"></div>
+    </section>
+  </aside>
+
+  <div id="resizer" role="separator" aria-orientation="vertical" aria-label="Resize sidebar" tabindex="0"></div>
+
+  <main id="canvas-wrap">
+    <div class="trace-banner" id="trace-banner">
+      <span class="banner-pulse"></span>
+      <span class="banner-key">placing</span>
+      <span class="banner-name" id="trace-banner-name">—</span>
+      <button class="banner-cancel" id="trace-banner-cancel">esc</button>
+    </div>
+
+    <div class="hud hud-tl">
+      <span class="hud-k">frame</span>
+      <span class="hud-v" id="cap-dims">—</span>
+    </div>
+    <div class="hud hud-tr">
+      <span class="hud-k">cam</span>
+      <span class="hud-v" id="cap-cam">—</span>
+    </div>
+    <div class="hud hud-bl">
+      <span class="hud-k">rms</span>
+      <span class="hud-v" id="cap-rms">—</span>
+    </div>
+    <div class="hud hud-br">
+      <span class="hud-k">f</span>
+      <span class="hud-v" id="cap-f">—</span>
+    </div>
+
+    <div class="canvas-prompt" id="canvas-prompt" hidden>
+      <div class="canvas-prompt-inner">
+        <div class="canvas-prompt-title">how to calibrate</div>
+        <ol class="canvas-prompt-steps">
+          <li><span><b>Click a point name</b> in the list on the left.</span></li>
+          <li><span>Then <b>click that point</b> on the image.</span></li>
+          <li><span>Repeat for <b>at least 4 points</b>, spread across the field.</span></li>
+          <li><span>Press <b>calibrate</b>. Drag any marker to refine.</span></li>
+        </ol>
+      </div>
+    </div>
+
+    <svg id="canvas" xmlns="http://www.w3.org/2000/svg"></svg>
+  </main>
+</div>
+<script src="/static/app.js" type="module"></script>
+</body>
+</html>
