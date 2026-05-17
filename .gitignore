@@ -32,3 +32,13 @@ calibration-*.yaml
 *.jpg
 *.jpeg
 *.png
+
+# Saved calibrations + their UI session sidecars
+calibrations/
+*.session.json
+
+# SSL log archives + playback output
+ssl_logs/
+*.log
+*.log.gz
+*.mp4
