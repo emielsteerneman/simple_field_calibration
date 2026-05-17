@@ -147,6 +147,7 @@ body.resizing * { cursor: col-resize !important; }
   transition: border-color 0.18s;
 }
 .select:focus, .input:focus { border-bottom-color: var(--accent); }
+.select option { background: var(--surface); color: var(--fg); }
 .select {
   appearance: none;
   background-image:
@@ -181,6 +182,16 @@ body.resizing * { cursor: col-resize !important; }
 
 /* Actions */
 .actions { display: flex; flex-direction: column; gap: 1px; }
+.save-hint {
+  font-size: 10.5px;
+  color: var(--fg-low);
+  padding: 6px 0 0;
+  letter-spacing: 0.02em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.save-hint .placeholder { color: var(--fg-faint); }
 .action {
   display: flex; align-items: center; justify-content: space-between;
   padding: 9px 12px 9px 14px;

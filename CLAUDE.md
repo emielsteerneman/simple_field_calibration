@@ -27,8 +27,11 @@ no frontend framework, no database, no auth.
 ## Run
 
 ```
-uv run python -m ssl_calib path/to/field_photo.jpg --out cam0.yml --cam-id 0
+uv run python -m ssl_calib path/to/field_photo.jpg --cam-id 0
 ```
+
+Saved calibrations go to `./calibrations/<name>.yml`; the name is entered in
+the UI. Override the directory with `--calibrations-dir`.
 
 There are no tests. Verification is visual: do the cyan projected lines sit
 on top of the painted field lines after a solve?

@@ -6,6 +6,7 @@ import argparse
 import asyncio
 import json
 import logging
+import re
 from pathlib import Path
 
 import yaml
@@ -18,7 +19,10 @@ from .field import get_lines, get_points, preset_summary
 log = logging.getLogger("ssl_calib")
 
 
-def build_app(image_path: Path, out_path: Path, cam_id: int) -> web.Application:
+NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+
+
+def build_app(image_path: Path, calibrations_dir: Path, cam_id: int) -> web.Application:
     static_dir = Path(__file__).parent / "static"
 
     async def index(request: web.Request) -> web.Response:
@@ -31,7 +35,8 @@ def build_app(image_path: Path, out_path: Path, cam_id: int) -> web.Application:
         return web.json_response({
             "cam_id": cam_id,
             "image_name": image_path.name,
-            "out_path": str(out_path),
+            "calibrations_dir": str(calibrations_dir),
+            "default_name": image_path.stem,
             "presets": preset_summary(),
         })
 
@@ -66,12 +71,43 @@ def build_app(image_path: Path, out_path: Path, cam_id: int) -> web.Application:
 
     async def save(request: web.Request) -> web.Response:
         body = await request.json()
+        name = (body.get("name") or "").strip()
+        if not NAME_RE.match(name):
+            return web.json_response(
+                {"error": "name must be non-empty and contain only letters, digits, dot, dash, underscore"},
+                status=400,
+            )
         calib = body["calibration"]
         payload = {"camera_id": cam_id, **calib}
-        out_path.parent.mkdir(parents=True, exist_ok=True)
+        calibrations_dir.mkdir(parents=True, exist_ok=True)
+        out_path = calibrations_dir / f"{name}.yml"
         out_path.write_text(yaml.safe_dump(payload, sort_keys=False))
-        log.info("wrote %s", out_path)
+        # Sidecar session so a calibration can be loaded back into the UI for refinement.
+        session = {
+            "image_name": image_path.name,
+            "preset": body.get("preset", "divB"),
+            "overrides": body.get("overrides"),
+            "placed": body.get("placed", {}),
+        }
+        session_path = calibrations_dir / f"{name}.session.json"
+        session_path.write_text(json.dumps(session, indent=2))
+        log.info("wrote %s (+ %s)", out_path, session_path.name)
         return web.json_response({"ok": True, "path": str(out_path)})
+
+    async def list_calibrations(request: web.Request) -> web.Response:
+        if not calibrations_dir.exists():
+            return web.json_response({"calibrations": []})
+        names = sorted(p.stem.removesuffix(".session") for p in calibrations_dir.glob("*.session.json"))
+        return web.json_response({"calibrations": names})
+
+    async def get_calibration(request: web.Request) -> web.Response:
+        name = request.match_info["name"]
+        if not NAME_RE.match(name):
+            return web.json_response({"error": "invalid name"}, status=400)
+        session_path = calibrations_dir / f"{name}.session.json"
+        if not session_path.exists():
+            return web.json_response({"error": "not found"}, status=404)
+        return web.json_response(json.loads(session_path.read_text()))
 
     app = web.Application()
     app.router.add_get("/", index)
@@ -80,6 +116,8 @@ def build_app(image_path: Path, out_path: Path, cam_id: int) -> web.Application:
     app.router.add_post("/geometry", geometry)
     app.router.add_post("/calibrate", calibrate)
     app.router.add_post("/save", save)
+    app.router.add_get("/calibrations", list_calibrations)
+    app.router.add_get("/calibrations/{name}", get_calibration)
     app.router.add_static("/static", static_dir)
     return app
 
@@ -87,7 +125,8 @@ def build_app(image_path: Path, out_path: Path, cam_id: int) -> web.Application:
 def main():
     p = argparse.ArgumentParser(prog="ssl_calib")
     p.add_argument("image", type=Path, help="field photo")
-    p.add_argument("--out", type=Path, default=Path("calibration.yml"))
+    p.add_argument("--calibrations-dir", type=Path, default=Path("calibrations"),
+                   help="directory where named calibration YAMLs are written")
     p.add_argument("--cam-id", type=int, default=0)
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8765)
@@ -97,9 +136,9 @@ def main():
         raise SystemExit(f"image not found: {args.image}")
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    app = build_app(args.image.resolve(), args.out.resolve(), args.cam_id)
-    log.info("serving on http://%s:%d (image=%s, out=%s, cam_id=%d)",
-             args.host, args.port, args.image, args.out, args.cam_id)
+    app = build_app(args.image.resolve(), args.calibrations_dir.resolve(), args.cam_id)
+    log.info("serving on http://%s:%d (image=%s, calibrations=%s, cam_id=%d)",
+             args.host, args.port, args.image, args.calibrations_dir, args.cam_id)
     web.run_app(app, host=args.host, port=args.port, print=None)
 
 

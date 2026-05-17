@@ -36,12 +36,17 @@
     <section class="block">
       <div class="block-label">solve</div>
       <div class="actions">
+        <select id="load-select" class="select">
+          <option value="">load existing…</option>
+        </select>
         <button id="calibrate" class="action action-primary">
           <span>calibrate</span><span class="action-glyph">→</span>
         </button>
+        <input id="save-name" class="input" type="text" placeholder="name (e.g. cam0)" autocomplete="off" spellcheck="false">
         <button id="save" class="action" disabled>
           <span>save yaml</span><span class="action-glyph">↓</span>
         </button>
+        <div id="save-hint" class="save-hint">→ <span id="save-hint-dir">calibrations/</span><span id="save-hint-name">…</span>.yml</div>
       </div>
       <div id="status" class="status">place at least four points · calibrate</div>
     </section>

@@ -30,12 +30,29 @@ const pointsBox = document.getElementById("points");
 const statusEl = document.getElementById("status");
 const btnCalibrate = document.getElementById("calibrate");
 const btnSave = document.getElementById("save");
+const saveName = document.getElementById("save-name");
+const saveHintName = document.getElementById("save-hint-name");
+const saveHintDir = document.getElementById("save-hint-dir");
+const loadSelect = document.getElementById("load-select");
+
+const NAME_RE = /^[A-Za-z0-9._-]+$/;
 
 async function init() {
   const cfg = await (await fetch("/config")).json();
   state.cfg = cfg;
   document.title = `Surveyor — cam ${cfg.cam_id}`;
   setCaption("cap-cam", String(cfg.cam_id).padStart(2, "0"));
+  saveHintDir.textContent = (cfg.calibrations_dir || "calibrations").replace(/\/?$/, "/");
+  const savedName = localStorage.getItem("ssl_calib_name") || cfg.default_name || `cam${cfg.cam_id}`;
+  saveName.value = savedName;
+  refreshSaveHint();
+  saveName.addEventListener("input", () => {
+    localStorage.setItem("ssl_calib_name", saveName.value);
+    refreshSaveHint();
+    refreshSaveEnabled();
+  });
+  loadSelect.addEventListener("change", onLoadSelect);
+  await refreshLoadList();
 
   const img = new Image();
   img.src = "/image";
@@ -558,7 +575,7 @@ async function onCalibrate() {
     state.projectedPoints = new Map(Object.entries(data.projected_points));
     setCaption("cap-rms", `${data.rms_px.toFixed(2)} px`);
     setCaption("cap-f", `${data.calibration.focal_length.toFixed(1)}`);
-    btnSave.disabled = false;
+    refreshSaveEnabled();
     refreshAll();
     const dof = data.distortion_dof;
     const pp = data.free_principal_point ? "free pp" : "fixed pp";
@@ -578,16 +595,99 @@ async function onCalibrate() {
   }
 }
 
+function refreshSaveHint() {
+  const v = saveName.value.trim();
+  saveHintName.textContent = v || "…";
+  saveHintName.classList.toggle("placeholder", !v);
+}
+
+function refreshSaveEnabled() {
+  const ok = !!state.lastCalibration && NAME_RE.test(saveName.value.trim());
+  btnSave.disabled = !ok;
+}
+
 async function onSave() {
   if (!state.lastCalibration) return;
+  const name = saveName.value.trim();
+  if (!NAME_RE.test(name)) {
+    setStatus("Invalid name — use letters, digits, dot, dash, underscore.", "err");
+    return;
+  }
+  const overrides = getOverrides();
+  if (overrides === undefined) return;
   const resp = await fetch("/save", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ calibration: state.lastCalibration }),
+    body: JSON.stringify({
+      name,
+      calibration: state.lastCalibration,
+      preset: presetSel.value,
+      overrides,
+      placed: Object.fromEntries(state.placed),
+    }),
   });
   const data = await resp.json();
-  if (resp.ok) setStatus(`Saved to ${data.path}`, "ok");
-  else setStatus(`Save failed: ${data.error}`, "err");
+  if (resp.ok) {
+    setStatus(`Saved to ${data.path}`, "ok");
+    refreshLoadList();
+  } else {
+    setStatus(`Save failed: ${data.error}`, "err");
+  }
+}
+
+async function refreshLoadList() {
+  try {
+    const data = await (await fetch("/calibrations")).json();
+    const names = data.calibrations || [];
+    const current = loadSelect.value;
+    loadSelect.innerHTML = "";
+    const placeholder = document.createElement("option");
+    placeholder.value = "";
+    placeholder.textContent = names.length ? "load existing…" : "load existing… (none saved)";
+    loadSelect.appendChild(placeholder);
+    for (const n of names) {
+      const opt = document.createElement("option");
+      opt.value = n; opt.textContent = n;
+      loadSelect.appendChild(opt);
+    }
+    if (names.includes(current)) loadSelect.value = current;
+  } catch (e) {
+    // listing is non-critical
+  }
+}
+
+async function onLoadSelect() {
+  const name = loadSelect.value;
+  if (!name) return;
+  loadSelect.value = "";
+  try {
+    const resp = await fetch(`/calibrations/${encodeURIComponent(name)}`);
+    if (!resp.ok) { setStatus(`Load failed: ${resp.statusText}`, "err"); return; }
+    const session = await resp.json();
+    presetSel.value = session.preset || "divB";
+    customBox.hidden = presetSel.value !== "custom";
+    if (presetSel.value === "custom" && session.overrides) {
+      for (const [k, v] of Object.entries(session.overrides)) {
+        const el = document.getElementById(`cf_${k}`);
+        if (el) el.value = v;
+      }
+    } else {
+      prefillCustomFields(presetSel.value === "custom" ? "divB" : presetSel.value);
+    }
+    await fetchGeometry();
+    state.placed = new Map(Object.entries(session.placed || {}));
+    saveName.value = name;
+    localStorage.setItem("ssl_calib_name", name);
+    refreshSaveHint();
+    refreshAll();
+    if (state.placed.size >= 4) {
+      await onCalibrate();
+    } else {
+      setStatus(`Loaded "${name}" — ${state.placed.size} placed point(s).`, "ok");
+    }
+  } catch (e) {
+    setStatus(`Load failed: ${e}`, "err");
+  }
 }
 
 const savedPreset = localStorage.getItem("ssl_calib_preset");

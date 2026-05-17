@@ -9,8 +9,12 @@ an `SSL_GeometryCameraCalibration`-compatible YAML.
 ## Install / run
 
 ```
-uv run python -m ssl_calib path/to/field_photo.jpg --out calibration-cam0.yml --cam-id 0
+uv run python -m ssl_calib path/to/field_photo.jpg --cam-id 0
 ```
+
+Saved calibrations land in `./calibrations/<name>.yml` — the name is entered
+in the sidebar before clicking *save yaml*. Override the directory with
+`--calibrations-dir path/to/dir`.
 
 Optional flags: `--host 127.0.0.1`, `--port 8765`.
 
@@ -112,7 +116,7 @@ Frontend talks to backend via three POST endpoints:
 - `POST /geometry` → 3D point and line definitions for the current preset
 - `POST /calibrate` → RMS, intrinsics, extrinsics, projected bezier lines,
   projected ghost points
-- `POST /save` → writes YAML to the `--out` path
+- `POST /save` → writes YAML to `--calibrations-dir/<name>.yml`
 
 Field geometry values and line definitions mirror
 `ssl-vision/src/shared/util/field_default_constants.h` and `field.cpp` exactly.
