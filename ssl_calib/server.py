@@ -25,7 +25,7 @@ def build_app(image_path: Path, out_path: Path, cam_id: int) -> web.Application:
         return web.FileResponse(static_dir / "index.html")
 
     async def get_image(request: web.Request) -> web.Response:
-        return web.FileResponse(image_path)
+        return web.FileResponse(image_path, headers={"Cache-Control": "no-store"})
 
     async def get_config(request: web.Request) -> web.Response:
         return web.json_response({
