@@ -5,10 +5,11 @@
         --calib calibrations/table.yml \\
         --image table.png \\
         --out playback.mp4 \\
-        [--start 0:30] [--end 1:15] [--fps 30] [--cam-id 0] [--conf-min 0.5]
+        [--start 0:30] [--end 1:15] [--fps 30] [--speed 1.0]
+        [--scale 1.0] [--conf-min 0.5] [--no-lines]
 
 Time syntax follows ffmpeg: `42`, `42.5`, `1:23`, `1:23:45`. Both --start
-and --end are optional; omit either to start from the log's first vision
+and --end are optional; omit either to start from the log's first tracker
 frame or run to the end.
 """
 

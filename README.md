@@ -1,26 +1,31 @@
 # ssl_calib
 
-Interactive single-image camera calibration for RoboCup SSL field cameras.
+Two tools in one tiny repo:
 
-Place named field points on a still photo of the field → solver recovers the
-camera's focal length, principal point, radial distortion, and pose → writes
-an `SSL_GeometryCameraCalibration`-compatible YAML.
+1. **Calibrate.** Place named field points on a still photo of an SSL field
+   → solver recovers the camera's focal length, principal point, radial
+   distortion, and pose → writes an `SSL_GeometryCameraCalibration`-compatible
+   YAML.
+2. **Playback.** Render a recorded ssl-vision tracker log against that same
+   photo as an MP4, so projected robots and the ball appear in the right
+   spot on the real field.
 
-## Install / run
+## Install / run the calibration UI
 
 ```
 uv run python -m ssl_calib path/to/field_photo.jpg --cam-id 0
 ```
 
 Saved calibrations land in `./calibrations/<name>.yml` — the name is entered
-in the sidebar before clicking *save yaml*. Override the directory with
-`--calibrations-dir path/to/dir`.
+in the sidebar before clicking *save yaml*. A sidecar `<name>.session.json`
+is written next to it holding the preset and placed pixel coordinates so the
+calibration can be reloaded into the UI for refinement. Override the
+directory with `--calibrations-dir path/to/dir`.
 
-Optional flags: `--host 127.0.0.1`, `--port 8765`.
+Optional flags: `--host 127.0.0.1`, `--port 8765`. Open the printed URL
+(default `http://127.0.0.1:8765`).
 
-Open the printed URL (default `http://127.0.0.1:8765`).
-
-## Workflow
+## Calibration workflow
 
 1. **Pick a field preset.** Division A / Division B / Custom. Values match
    `FieldConstantsRoboCup2018A/B` from ssl-vision.
@@ -36,8 +41,12 @@ Open the printed URL (default `http://127.0.0.1:8765`).
    or refine.
 4. **Refine.** Click any placed marker (or its sidebar entry) to pick it up;
    move the cursor (loupe follows); click to drop. Recalibrate. Iterate until
-   the cyan projections sit on the painted field lines.
-5. **Save YAML.** Output goes to the path passed via `--out`.
+   the cyan projections sit on the painted field lines. Toggle the
+   **highlight lines** button (or hold `h`) to make the projection thick and
+   solid for a quick visual check.
+5. **Save YAML.** Type a name and click *save yaml*. To revisit a calibration
+   later, pick it from the **load existing…** dropdown — preset + placed
+   points are restored and the solve runs automatically.
 
 ### Parameter unlock ladder
 
@@ -58,7 +67,7 @@ early lets them absorb pose error instead of capturing real optical offset.
 `k3`, `p1`, `p2` are always frozen at 0; the SSL YAML format only carries
 `k1, k2`.
 
-## Output
+### Output YAML
 
 ```yaml
 camera_id: 0
@@ -84,9 +93,41 @@ pixel_image_height: ...
 World frame: origin = field centre. +X = toward the positive-half goal.
 +Y = (player's) left when facing the positive-half goal. Z up.
 
+## Playback
+
+Render a recorded SSL game against the calibrated photo as an MP4:
+
+```
+uv run python -m ssl_calib.playback --log path/to/match.log.gz --calib calibrations/<name>.yml --image path/to/field_photo.png --out playback.mp4
+```
+
+Reads the `ssl-go-tools` log format (`SSL_LOG_FILE` header + big-endian
+framed messages, gzipped or plain), pulls `TrackerWrapperPacket` messages
+(whole-field merged tracker output, not per-camera vision), projects every
+robot and ball through the calibration, and pipes raw frames to `ffmpeg`
+(`libx264 -preset veryfast`).
+
+Flags:
+
+| flag             | default       | meaning                                                                  |
+|------------------|---------------|--------------------------------------------------------------------------|
+| `--start`        | `0`           | ffmpeg time syntax: `42`, `42.5`, `1:23`, `1:23:45`                      |
+| `--end`          | end of log    | same syntax                                                              |
+| `--fps`          | `30`          | output frame rate                                                        |
+| `--speed`        | `1.0`         | playback speed (`2` = 2× faster, `0.5` = slow-mo). Trims length, not fps. |
+| `--scale`        | `1.0`         | resize background + intrinsics for fast previews (e.g. `0.5`)            |
+| `--conf-min`     | `0.5`         | minimum tracker `visibility` (0..1) to render a robot/ball               |
+| `--no-lines`     | off           | skip projecting the static field lines into the background              |
+| `--preset`       | session value | override the field preset for the line overlay                          |
+| `--source-uuid`  | first seen    | lock onto a specific tracker source uuid                                 |
+
+`ffmpeg` must be on `PATH`. The output ball is drawn as a small disc with a
+vertical orange spike up to the top of the frame, because at table-photo
+scale a bare ball disc is easy to miss.
+
 ## Scope and limitations
 
-- **Single image only.** No live RTSP stream or detection-frame overlay.
+- **Single image for calibration only.** No multi-image / chessboard sweep.
 - **Straight lines only.** The centre circle is not modelled in v1.
 - **Pinhole + radial(k1, k2) camera model.** No tangential distortion, no
   fisheye. For lenses with strong tangential or higher-order radial distortion,
@@ -96,6 +137,9 @@ World frame: origin = field centre. +X = toward the positive-half goal.
   along the view axis are partially degenerate. ~17 well-placed points
   generally give RMS < 1 px on SSL setups; if you can't get under ~2 px,
   separate intrinsic calibration is the path forward.
+- **Playback uses tracker (vision_tracker_2020) messages**, not raw vision
+  detections — so the log must contain them. Logs recorded without a tracker
+  running won't have robots to project.
 
 ## Architecture
 
@@ -103,20 +147,36 @@ World frame: origin = field centre. +X = toward the positive-half goal.
 ssl_calib/
 ├── field.py        # 17 named points + 12 line definitions (mirrors ssl-vision)
 ├── solve.py        # cv2.calibrateCamera wrapper + bezier projection
-├── server.py       # aiohttp routes
-├── __main__.py     # CLI entry point
+├── server.py       # aiohttp routes: /, /image, /config, /geometry,
+│                   #                 /calibrate, /save, /calibrations[/{name}]
+├── log_reader.py   # streams typed messages from .log.gz (ssl-go-tools format)
+├── projector.py    # load calibration YAML; project(world_mm) → image pixels
+├── renderer.py     # draw robots / ball / field lines on a background image
+├── playback.py     # CLI: log + calibration + image → MP4 via ffmpeg
+├── proto/          # vendored ssl-vision .proto files + generated _pb2 modules
+├── __main__.py     # entry point for the calibration UI
 └── static/
     ├── index.html
     ├── style.css   # Dark minimalist UI, Geist Mono, single cyan accent
     └── app.js      # Point placement, loupe magnifier, pickup/drop UX
 ```
 
-Frontend talks to backend via three POST endpoints:
+Calibration HTTP endpoints:
 
 - `POST /geometry` → 3D point and line definitions for the current preset
 - `POST /calibrate` → RMS, intrinsics, extrinsics, projected bezier lines,
   projected ghost points
-- `POST /save` → writes YAML to `--calibrations-dir/<name>.yml`
+- `POST /save` → writes `<dir>/<name>.yml` + `<dir>/<name>.session.json`
+- `GET /calibrations` → list of saved names (those with a session sidecar)
+- `GET /calibrations/{name}` → session JSON for reloading into the UI
 
 Field geometry values and line definitions mirror
 `ssl-vision/src/shared/util/field_default_constants.h` and `field.cpp` exactly.
+
+To regenerate the protobuf bindings (only if the vendored `.proto` files
+change):
+
+```
+cd ssl_calib/proto
+uv run python -m grpc_tools.protoc -I. --python_out=. messages_robocup_ssl_*.proto
+```
