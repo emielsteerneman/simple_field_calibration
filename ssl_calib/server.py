@@ -61,6 +61,7 @@ def build_app(image_path: Path, calibrations_dir: Path, cam_id: int) -> web.Appl
                 image_h=int(body["image_h"]),
                 preset=body.get("preset", "divB"),
                 overrides=body.get("overrides"),
+                traced=body.get("traced"),
             )
         except ValueError as e:
             return web.json_response({"error": str(e)}, status=400)
@@ -88,6 +89,7 @@ def build_app(image_path: Path, calibrations_dir: Path, cam_id: int) -> web.Appl
             "preset": body.get("preset", "divB"),
             "overrides": body.get("overrides"),
             "placed": body.get("placed", {}),
+            "traced": body.get("traced", {}),
         }
         session_path = calibrations_dir / f"{name}.session.json"
         session_path.write_text(json.dumps(session, indent=2))

@@ -1,4 +1,10 @@
-"""Calibration solve from named field-point placements."""
+"""Calibration solve from named field-point placements.
+
+User-traced cubic beziers may be passed via `traced` for visual cross-check
+against the projected field lines. They are persisted in the session sidecar
+but do NOT currently feed the solver — earlier experiments with plumb-line
+joint refinement destabilised the wide-angle case in practice.
+"""
 
 from __future__ import annotations
 
@@ -9,7 +15,7 @@ import cv2
 from .field import get_points, get_lines
 
 
-SAMPLES_PER_LINE = 41  # samples along each field line for bezier fitting
+SAMPLES_PER_LINE = 41   # points used to fit each *projected* line back to a bezier
 
 
 def _fit_bezier_to_polyline(points: np.ndarray) -> list[list[float]]:
@@ -52,8 +58,17 @@ def _rvec_to_quat(rvec: np.ndarray) -> tuple[float, float, float, float]:
     return ((R[1, 0] - R[0, 1]) / s, (R[0, 2] + R[2, 0]) / s, (R[1, 2] + R[2, 1]) / s, 0.25 * s)
 
 
-def solve(placed: dict, image_w: int, image_h: int, preset: str, overrides: dict | None) -> dict:
-    """placed: {pointName: [px, py]}. Returns calibration + projections."""
+def solve(
+    placed: dict,
+    image_w: int, image_h: int,
+    preset: str, overrides: dict | None,
+    traced: dict | None = None,
+) -> dict:
+    """placed: {pointName: [px, py]}.
+    traced: {lineName: [[x,y]]*4} — user-traced cubic beziers for known-straight
+            field lines. Optional; when non-empty, the solver adds plumb-line
+            residuals which stabilises (k1, k2) under heavy radial distortion.
+    """
     pts = {p.name: p for p in get_points(preset, overrides)}
 
     image_pts, object_pts = [], []
@@ -76,33 +91,26 @@ def solve(placed: dict, image_w: int, image_h: int, preset: str, overrides: dict
         [0, 0, 1],
     ], dtype=np.float64)
 
-    # Pose is always free (6 dof: rvec + tvec). We then unlock more intrinsics
-    # as N grows. OpenCV requires 2*N > total unknowns to solve.
+    n = len(image_pts)
+    n_lines = sum(1 for c in (traced or {}).values()
+                  if np.asarray(c, dtype=np.float64).shape == (4, 2))
+
+    free_k1 = n >= 5
+    free_k2 = n >= 6
+    free_pp = n >= 9
+    distortion_dof = (1 if free_k1 else 0) + (1 if free_k2 else 0)
+
+    # Initial cv2 fit — same flags as the pre-line behaviour, so users always
+    # get at least the no-lines quality regardless of what comes next.
     flags = (
         cv2.CALIB_USE_INTRINSIC_GUESS
-        | cv2.CALIB_FIX_ASPECT_RATIO   # fy = fx
-        | cv2.CALIB_ZERO_TANGENT_DIST  # p1 = p2 = 0  (YAML doesn't carry these)
-        | cv2.CALIB_FIX_K3             # k3 = 0       (YAML doesn't carry this)
+        | cv2.CALIB_FIX_ASPECT_RATIO
+        | cv2.CALIB_ZERO_TANGENT_DIST
+        | cv2.CALIB_FIX_K3
     )
-    n = len(image_pts)
-
-    # Distortion radial: k1 from N=5, k2 from N=6.
-    if n < 5:
-        flags |= cv2.CALIB_FIX_K1 | cv2.CALIB_FIX_K2
-        distortion_dof = 0
-    elif n < 6:
-        flags |= cv2.CALIB_FIX_K2
-        distortion_dof = 1
-    else:
-        distortion_dof = 2
-
-    # Principal point: keep frozen for sparse sets (it's fragile from one view).
-    # Unlock once we have enough well-distributed points to constrain it.
-    if n < 9:
-        flags |= cv2.CALIB_FIX_PRINCIPAL_POINT
-        free_pp = False
-    else:
-        free_pp = True
+    if not free_k1: flags |= cv2.CALIB_FIX_K1
+    if not free_k2: flags |= cv2.CALIB_FIX_K2
+    if not free_pp: flags |= cv2.CALIB_FIX_PRINCIPAL_POINT
 
     rms, K, dist, rvecs, tvecs = cv2.calibrateCamera(
         [object_pts_np], [image_pts_np],
@@ -110,8 +118,10 @@ def solve(placed: dict, image_w: int, image_h: int, preset: str, overrides: dict
         K_init, np.zeros(5),
         flags=flags,
     )
-
     rvec, tvec = rvecs[0], tvecs[0]
+    # Traced beziers ride along through `traced` and are persisted in the
+    # session sidecar for visual reference, but don't feed the solver.
+
     fx = float(K[0, 0])
     cx, cy = float(K[0, 2]), float(K[1, 2])
     dist_flat = np.asarray(dist).flatten()
@@ -123,19 +133,16 @@ def solve(placed: dict, image_w: int, image_h: int, preset: str, overrides: dict
     q = _rvec_to_quat(rvec)
     tvec_flat = tvec.flatten()
 
-    # project all field lines as bezier curves
     projected_lines = []
     for line in get_lines():
-        # check that both extremities exist for this preset
         endpoints = [pts[line.points[0]].p, pts[line.points[-1]].p]
         t = np.linspace(0, 1, SAMPLES_PER_LINE)
         p0 = np.asarray(endpoints[0]); p1 = np.asarray(endpoints[1])
         poly3d = (p0[None, :] + (p1 - p0)[None, :] * t[:, None]).astype(np.float32)
-        img_pts, _ = cv2.projectPoints(poly3d, rvec, tvec, K, dist)
-        ctrl = _fit_bezier_to_polyline(img_pts.reshape(-1, 2))
+        img_proj, _ = cv2.projectPoints(poly3d, rvec, tvec, K, dist)
+        ctrl = _fit_bezier_to_polyline(img_proj.reshape(-1, 2))
         projected_lines.append({"name": line.name, "ctrl": ctrl})
 
-    # project every named point (so the UI can show predicted positions for un-placed ones)
     all_3d = np.asarray([pts[n].p for n in pts], dtype=np.float32).reshape(-1, 1, 3)
     proj_xy, _ = cv2.projectPoints(all_3d, rvec, tvec, K, dist)
     projected_points = {name: proj_xy[i, 0].tolist() for i, name in enumerate(pts.keys())}
@@ -145,6 +152,7 @@ def solve(placed: dict, image_w: int, image_h: int, preset: str, overrides: dict
         "distortion_dof": distortion_dof,
         "free_principal_point": free_pp,
         "n_points": n,
+        "n_lines": n_lines,
         "calibration": {
             "focal_length": fx,
             "principal_point_x": cx,

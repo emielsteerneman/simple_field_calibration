@@ -21,6 +21,11 @@ const state = {
   placing: null,                        // name of the point being placed
   lastCalibration: null,
   draggingPoint: null,
+  // Traced beziers for known-straight field lines. Each entry stores just the
+  // two free mid-handles; endpoints follow the line's placed corner points.
+  traced: new Map(),                    // lineName -> [[h1x,h1y], [h2x,h2y]]
+  selectedLine: null,                   // lineName currently showing handles
+  placingHandle: null,                  // { line, index } when a handle is being moved
 };
 
 const svg = document.getElementById("canvas");
@@ -73,9 +78,10 @@ async function init() {
   svg.appendChild(createLoupeGroup());
 
   svg.addEventListener("pointermove", (e) => {
-    if (state.placing) {
+    if (state.placing || state.placingHandle) {
       const [x, y] = svgPointFromEvent(e);
       showLoupeAt(x, y);
+      if (state.placingHandle) updateHandlePreview(x, y);
     }
   });
   svg.addEventListener("pointerleave", () => {
@@ -88,11 +94,22 @@ async function init() {
   }
   btnCalibrate.addEventListener("click", onCalibrate);
   btnSave.addEventListener("click", onSave);
+  // Capture-phase: while a handle is being placed, the next click commits
+  // it — regardless of which descendant element it lands on (handles and
+  // bezier hit-paths normally stopPropagation, hiding the click from the
+  // bubble-phase SVG handler below).
+  svg.addEventListener("pointerdown", (e) => {
+    if (state.placingHandle) {
+      commitHandleAt(svgPointFromEvent(e));
+      e.stopPropagation();
+      e.preventDefault();
+    }
+  }, true);
   svg.addEventListener("pointerdown", onSvgPointerDown);
   document.addEventListener("keydown", (e) => {
     const inField = ["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement?.tagName);
     if (inField) return;
-    if (e.key === "Escape") cancelPlacing();
+    if (e.key === "Escape") { cancelPlacing(); cancelPlacingHandle(); state.selectedLine = null; refreshAll(); }
     else if (e.key === "Enter" && !btnCalibrate.disabled) onCalibrate();
     else if (e.key === "h" && !e.repeat) setHighlightLines(true);
   });
@@ -292,10 +309,87 @@ function commitPlacingAt(xy) {
   return true;
 }
 
+// ── traced field lines ────────────────────────────────────────────────────
+
+function lineEndpoints(line) {
+  const a = state.placed.get(line.points[0]);
+  const b = state.placed.get(line.points[line.points.length - 1]);
+  return a && b ? [a, b] : null;
+}
+
+function availableLines() {
+  return state.geometry.lines.filter(lineEndpoints);
+}
+
+// Serialize traced beziers for the server: only lines the user actually moved
+// handles on, expanded to the full 4-point cubic.
+function tracedPayload() {
+  const out = {};
+  for (const line of availableLines()) {
+    if (!state.traced.has(line.name)) continue;
+    out[line.name] = tracedCtrl(line);
+  }
+  return out;
+}
+
+function pruneTraced() {
+  const avail = new Set(availableLines().map((l) => l.name));
+  for (const k of [...state.traced.keys()]) if (!avail.has(k)) state.traced.delete(k);
+  if (state.selectedLine && !avail.has(state.selectedLine)) state.selectedLine = null;
+  if (state.placingHandle && !avail.has(state.placingHandle.line)) cancelPlacingHandle();
+}
+
+function tracedCtrl(line) {
+  const [P0, P3] = lineEndpoints(line);
+  const handles = state.traced.get(line.name) || [
+    [P0[0] + (P3[0] - P0[0]) / 3, P0[1] + (P3[1] - P0[1]) / 3],
+    [P0[0] + 2 * (P3[0] - P0[0]) / 3, P0[1] + 2 * (P3[1] - P0[1]) / 3],
+  ];
+  return [P0, handles[0], handles[1], P3];
+}
+
+function startPlacingHandle(lineName, idx) {
+  if (state.placing) cancelPlacing();
+  state.placingHandle = { line: lineName, index: idx };
+  state.selectedLine = lineName;
+  refreshAll();
+}
+
+function updateHandlePreview(x, y) {
+  if (!state.placingHandle) return;
+  const line = state.geometry.lines.find((l) => l.name === state.placingHandle.line);
+  if (!line || !lineEndpoints(line)) return;
+  const ctrl = tracedCtrl(line);
+  const handles = [ctrl[1].slice(), ctrl[2].slice()];
+  handles[state.placingHandle.index] = [x, y];
+  state.traced.set(line.name, handles);
+  redraw();
+}
+
+function commitHandleAt(xy) {
+  if (!state.placingHandle) return;
+  updateHandlePreview(xy[0], xy[1]);
+  state.placingHandle = null;
+  hideLoupe();
+  refreshAll();
+}
+
+function cancelPlacingHandle() {
+  if (!state.placingHandle) return;
+  state.placingHandle = null;
+  hideLoupe();
+  refreshAll();
+}
+
 function onSvgPointerDown(evt) {
   if (evt.target.classList?.contains("point-marker")) return;
   if (evt.target.classList?.contains("ghost-marker")) return;
-  if (state.placing) commitPlacingAt(svgPointFromEvent(evt));
+  if (evt.target.classList?.contains("trace-handle")) return;
+  // Clicking the bezier itself toggles selection (handled on the path element).
+  if (evt.target.classList?.contains("trace-hit")) return;
+  if (state.placingHandle) { commitHandleAt(svgPointFromEvent(evt)); return; }
+  if (state.placing) { commitPlacingAt(svgPointFromEvent(evt)); return; }
+  if (state.selectedLine) { state.selectedLine = null; refreshAll(); }
 }
 
 const LOUPE_ZOOM = 5;
@@ -410,6 +504,8 @@ function hideLoupe() {
 }
 
 function redraw() {
+  pruneTraced();
+
   // Strip transient children; keep persistent layers (field image, loupe — both have ids).
   for (let i = svg.childNodes.length - 1; i >= 0; i--) {
     const c = svg.childNodes[i];
@@ -424,6 +520,9 @@ function redraw() {
     path.setAttribute("class", "bezier-path projected");
     svg.appendChild(path);
   }
+
+  // 1b. user-traced beziers (above projected, below markers)
+  drawTracedLines();
 
   // 2. predicted (ghost) markers for unplaced points
   for (const [name, xy] of state.projectedPoints) {
@@ -464,6 +563,59 @@ function redraw() {
 function bezierPathD(ctrl) {
   const [a, b, c, d] = ctrl;
   return `M ${a[0]} ${a[1]} C ${b[0]} ${b[1]}, ${c[0]} ${c[1]}, ${d[0]} ${d[1]}`;
+}
+
+function drawTracedLines() {
+  for (const line of availableLines()) {
+    const ctrl = tracedCtrl(line);
+    const selected = state.selectedLine === line.name;
+    const d = bezierPathD(ctrl);
+
+    // wide invisible hit area for easier clicking
+    const hit = document.createElementNS(SVG_NS, "path");
+    hit.setAttribute("d", d);
+    hit.setAttribute("class", "trace-hit");
+    hit.dataset.line = line.name;
+    hit.addEventListener("pointerdown", (e) => {
+      e.stopPropagation();
+      if (state.placingHandle) { commitHandleAt(svgPointFromEvent(e)); return; }
+      if (state.placing) { commitPlacingAt(svgPointFromEvent(e)); return; }
+      state.selectedLine = selected ? null : line.name;
+      refreshAll();
+    });
+    svg.appendChild(hit);
+
+    const path = document.createElementNS(SVG_NS, "path");
+    path.setAttribute("d", d);
+    path.setAttribute("class", "trace-path" + (selected ? " selected" : ""));
+    svg.appendChild(path);
+
+    if (!selected) continue;
+
+    // tangent guides from each anchor to its handle
+    const guide = document.createElementNS(SVG_NS, "path");
+    guide.setAttribute("d",
+      `M ${ctrl[0][0]} ${ctrl[0][1]} L ${ctrl[1][0]} ${ctrl[1][1]} ` +
+      `M ${ctrl[3][0]} ${ctrl[3][1]} L ${ctrl[2][0]} ${ctrl[2][1]}`);
+    guide.setAttribute("class", "trace-guide");
+    svg.appendChild(guide);
+
+    for (const idx of [0, 1]) {
+      const [hx, hy] = ctrl[idx + 1];
+      const placing = state.placingHandle?.line === line.name && state.placingHandle?.index === idx;
+      const h = document.createElementNS(SVG_NS, "circle");
+      h.setAttribute("cx", hx); h.setAttribute("cy", hy);
+      h.setAttribute("r", markerR() * 0.9);
+      h.setAttribute("class", "trace-handle" + (placing ? " placing" : ""));
+      h.addEventListener("pointerdown", (e) => {
+        e.stopPropagation();
+        e.preventDefault();
+        startPlacingHandle(line.name, idx);
+        showLoupeAt(hx, hy);
+      });
+      svg.appendChild(h);
+    }
+  }
 }
 
 function markerR() { return Math.max(state.imgW, state.imgH) * 0.005; }
@@ -565,11 +717,12 @@ async function onCalibrate() {
   btnCalibrate.disabled = true;
   try {
     const placed = Object.fromEntries(state.placed);
+    const traced = tracedPayload();
     const resp = await fetch("/calibrate", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
-        placed, image_w: state.imgW, image_h: state.imgH,
+        placed, traced, image_w: state.imgW, image_h: state.imgH,
         preset: presetSel.value, overrides,
       }),
     });
@@ -629,6 +782,7 @@ async function onSave() {
       preset: presetSel.value,
       overrides,
       placed: Object.fromEntries(state.placed),
+      traced: tracedPayload(),
     }),
   });
   const data = await resp.json();
@@ -695,6 +849,14 @@ async function onLoadSelect() {
     }
     await fetchGeometry();
     state.placed = new Map(Object.entries(session.placed || {}));
+    // Sessions persist the full 4-point ctrl; we keep only the two free handles
+    // and re-derive endpoints from placed corners on every render.
+    state.traced = new Map();
+    for (const [lineName, ctrl] of Object.entries(session.traced || {})) {
+      if (Array.isArray(ctrl) && ctrl.length === 4) {
+        state.traced.set(lineName, [ctrl[1], ctrl[2]]);
+      }
+    }
     saveName.value = name;
     localStorage.setItem("ssl_calib_name", name);
     refreshSaveHint();

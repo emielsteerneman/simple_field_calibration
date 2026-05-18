@@ -493,7 +493,9 @@ body.resizing * { cursor: col-resize !important; }
   letter-spacing: 0.1em;
   text-transform: uppercase;
   backdrop-filter: blur(8px);
+  pointer-events: none; /* let clicks pass through to the canvas below */
 }
+.trace-banner .banner-cancel { pointer-events: auto; }
 #canvas-wrap.tracing .trace-banner { display: inline-flex; }
 .banner-pulse {
   width: 6px; height: 6px;
@@ -544,6 +546,43 @@ body.resizing * { cursor: col-resize !important; }
   stroke-dasharray: none;
   filter: drop-shadow(0 0 4px var(--accent));
 }
+
+/* user-traced bezier (warm/orange so it reads distinct from the projected cyan) */
+.trace-path {
+  fill: none;
+  stroke: #ffb366;
+  stroke-opacity: 0.55;
+  stroke-width: 1.4;
+  stroke-linecap: round;
+  pointer-events: none;
+}
+.trace-path.selected {
+  stroke: #ffd166;
+  stroke-opacity: 1;
+  stroke-width: 2.2;
+  filter: drop-shadow(0 0 4px rgba(255, 209, 102, 0.6));
+}
+.trace-hit {
+  fill: none;
+  stroke: transparent;
+  stroke-width: 14;
+  cursor: pointer;
+}
+.trace-guide {
+  fill: none;
+  stroke: rgba(255, 209, 102, 0.45);
+  stroke-width: 0.8;
+  stroke-dasharray: 3 4;
+  pointer-events: none;
+}
+.trace-handle {
+  fill: #ffd166;
+  stroke: #1a1100;
+  stroke-width: 1;
+  cursor: grab;
+}
+.trace-handle:hover { fill: #fff; }
+.trace-handle.placing { fill: #fff; stroke: var(--accent); stroke-width: 2; }
 .action[aria-pressed="true"] {
   background: var(--accent-faint);
   color: var(--accent);
