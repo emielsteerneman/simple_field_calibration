@@ -39,6 +39,13 @@ const saveName = document.getElementById("save-name");
 const saveHintName = document.getElementById("save-hint-name");
 const saveHintDir = document.getElementById("save-hint-dir");
 const loadSelect = document.getElementById("load-select");
+const k1Slider = document.getElementById("k1-slider");
+const k1Value = document.getElementById("k1-value");
+const k1Auto = document.getElementById("k1-auto");
+const k1Reset = document.getElementById("k1-reset");
+
+// null = auto (solver chooses); number = user-locked value
+let fixedK1 = null;
 
 const NAME_RE = /^[A-Za-z0-9._-]+$/;
 
@@ -94,6 +101,22 @@ async function init() {
   }
   btnCalibrate.addEventListener("click", onCalibrate);
   btnSave.addEventListener("click", onSave);
+
+  let k1DebounceTimer = null;
+  k1Slider.addEventListener("input", () => {
+    fixedK1 = parseFloat(k1Slider.value);
+    k1Value.textContent = fixedK1.toFixed(2);
+    k1Auto.hidden = true;
+    clearTimeout(k1DebounceTimer);
+    k1DebounceTimer = setTimeout(() => { if (state.placed.size >= 4) onCalibrate(); }, 150);
+  });
+  k1Reset.addEventListener("click", () => {
+    fixedK1 = null;
+    k1Slider.value = "0";
+    k1Value.textContent = "0.00";
+    k1Auto.hidden = false;
+    if (state.placed.size >= 4) onCalibrate();
+  });
   // Capture-phase: while a handle is being placed, the next click commits
   // it — regardless of which descendant element it lands on (handles and
   // bezier hit-paths normally stopPropagation, hiding the click from the
@@ -724,6 +747,7 @@ async function onCalibrate() {
       body: JSON.stringify({
         placed, traced, image_w: state.imgW, image_h: state.imgH,
         preset: presetSel.value, overrides,
+        ...(fixedK1 !== null ? { fixed_k1: fixedK1 } : {}),
       }),
     });
     const data = await resp.json();
@@ -737,15 +761,21 @@ async function onCalibrate() {
     refreshAll();
     const dof = data.distortion_dof;
     const pp = data.free_principal_point ? "free pp" : "fixed pp";
-    let msg = `Solved — RMS ${data.rms_px.toFixed(2)} px (k1${dof >= 1 ? "" : "=0"}, k2${dof >= 2 ? "" : "=0"}, ${pp}).`;
-    if (dof === 0) {
-      msg += ` Lines will appear straight — place a 5th point to unlock k1.`;
-    } else if (dof === 1) {
-      msg += ` Place a 6th point to unlock k2.`;
-    } else if (!data.free_principal_point) {
-      msg += ` Place a 9th point to free the principal point.`;
+    const k1Locked = data.fixed_k1 !== null && data.fixed_k1 !== undefined;
+    // When solver returns the actual k1 used, sync the slider display
+    if (!k1Locked) {
+      const solvedK1 = data.calibration.distortion_k1;
+      k1Slider.value = Math.max(-0.8, Math.min(0.3, solvedK1));
+      k1Value.textContent = solvedK1.toFixed(2);
+      k1Auto.hidden = false;
     }
-    setStatus(msg, dof === 0 ? "" : "ok");
+    let msg = `Solved — RMS ${data.rms_px.toFixed(2)} px (k1${k1Locked ? `=${data.fixed_k1.toFixed(2)} fixed` : (dof >= 1 ? "" : "=0")}, k2${dof >= 2 ? "" : "=0"}, ${pp}).`;
+    if (!k1Locked) {
+      if (dof === 0) msg += ` Lines will appear straight — place a 5th point to unlock k1.`;
+      else if (dof === 1) msg += ` Place a 6th point to unlock k2.`;
+      else if (!data.free_principal_point) msg += ` Place a 9th point to free the principal point.`;
+    }
+    setStatus(msg, dof === 0 && !k1Locked ? "" : "ok");
   } catch (e) {
     setStatus(`Error: ${e}`, "err");
   } finally {

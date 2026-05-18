@@ -55,6 +55,7 @@ def build_app(image_path: Path, calibrations_dir: Path, cam_id: int) -> web.Appl
     async def calibrate(request: web.Request) -> web.Response:
         body = await request.json()
         try:
+            fk1 = body.get("fixed_k1")
             result = solve.solve(
                 placed=body["placed"],
                 image_w=int(body["image_w"]),
@@ -62,6 +63,7 @@ def build_app(image_path: Path, calibrations_dir: Path, cam_id: int) -> web.Appl
                 preset=body.get("preset", "divB"),
                 overrides=body.get("overrides"),
                 traced=body.get("traced"),
+                fixed_k1=float(fk1) if fk1 is not None else None,
             )
         except ValueError as e:
             return web.json_response({"error": str(e)}, status=400)

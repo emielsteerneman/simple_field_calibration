@@ -66,6 +66,7 @@ def solve(
     image_w: int, image_h: int,
     preset: str, overrides: dict | None,
     traced: dict | None = None,
+    fixed_k1: float | None = None,
 ) -> dict:
     """placed: {pointName: [px, py]}.
     traced: {lineName: [[x,y]]*4} — user-traced cubic beziers for known-straight
@@ -100,13 +101,15 @@ def solve(
 
     log.info("solve: %d points, %d traced lines, image %dx%d", n, n_lines, image_w, image_h)
 
-    free_k1 = n >= 5
-    free_k2 = n >= 6
+    free_k1 = n >= 5 and fixed_k1 is None
+    free_k2 = n >= 6 and fixed_k1 is None
     free_pp = n >= 9
     distortion_dof = (1 if free_k1 else 0) + (1 if free_k2 else 0)
 
-    # Initial cv2 fit — same flags as the pre-line behaviour, so users always
-    # get at least the no-lines quality regardless of what comes next.
+    dist_init = np.zeros(5)
+    if fixed_k1 is not None:
+        dist_init[0] = fixed_k1
+
     flags = (
         cv2.CALIB_USE_INTRINSIC_GUESS
         | cv2.CALIB_FIX_ASPECT_RATIO
@@ -117,10 +120,13 @@ def solve(
     if not free_k2: flags |= cv2.CALIB_FIX_K2
     if not free_pp: flags |= cv2.CALIB_FIX_PRINCIPAL_POINT
 
+    log.info("cv2 solve: free k1=%s k2=%s pp=%s%s", free_k1, free_k2, free_pp,
+             f"  fixed_k1={fixed_k1:.4f}" if fixed_k1 is not None else "")
+
     rms, K, dist, rvecs, tvecs = cv2.calibrateCamera(
         [object_pts_np], [image_pts_np],
         (image_w, image_h),
-        K_init, np.zeros(5),
+        K_init, dist_init,
         flags=flags,
     )
     rvec, tvec = rvecs[0], tvecs[0]
@@ -154,6 +160,7 @@ def solve(
     return {
         "rms_px": float(rms),
         "distortion_dof": distortion_dof,
+        "fixed_k1": fixed_k1,
         "free_principal_point": free_pp,
         "n_points": n,
         "n_lines": n_lines,
