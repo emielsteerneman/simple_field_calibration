@@ -138,6 +138,7 @@ def main():
         raise SystemExit(f"image not found: {args.image}")
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    logging.getLogger("aiohttp.access").setLevel(logging.WARNING)
     app = build_app(args.image.resolve(), args.calibrations_dir.resolve(), args.cam_id)
     log.info("serving on http://%s:%d (image=%s, calibrations=%s, cam_id=%d)",
              args.host, args.port, args.image, args.calibrations_dir, args.cam_id)

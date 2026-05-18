@@ -8,12 +8,15 @@ joint refinement destabilised the wide-angle case in practice.
 
 from __future__ import annotations
 
+import logging
 import math
+
 import numpy as np
 import cv2
 
 from .field import get_points, get_lines
 
+log = logging.getLogger("ssl_calib")
 
 SAMPLES_PER_LINE = 41   # points used to fit each *projected* line back to a bezier
 
@@ -95,6 +98,8 @@ def solve(
     n_lines = sum(1 for c in (traced or {}).values()
                   if np.asarray(c, dtype=np.float64).shape == (4, 2))
 
+    log.info("solve: %d points, %d traced lines, image %dx%d", n, n_lines, image_w, image_h)
+
     free_k1 = n >= 5
     free_k2 = n >= 6
     free_pp = n >= 9
@@ -119,14 +124,13 @@ def solve(
         flags=flags,
     )
     rvec, tvec = rvecs[0], tvecs[0]
-    # Traced beziers ride along through `traced` and are persisted in the
-    # session sidecar for visual reference, but don't feed the solver.
 
     fx = float(K[0, 0])
     cx, cy = float(K[0, 2]), float(K[1, 2])
     dist_flat = np.asarray(dist).flatten()
     k1 = float(dist_flat[0])
     k2 = float(dist_flat[1]) if dist_flat.size > 1 else 0.0
+    log.info("result: rms=%.3f px  fx=%.1f  k1=%.4f  k2=%.4f", rms, fx, k1, k2)
 
     R, _ = cv2.Rodrigues(rvec)
     cam_world = (-R.T @ tvec.flatten()).flatten()
