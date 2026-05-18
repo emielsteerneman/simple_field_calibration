@@ -53,6 +53,7 @@ async function init() {
   });
   loadSelect.addEventListener("change", onLoadSelect);
   await refreshLoadList();
+  initHighlightLines();
 
   const img = new Image();
   img.src = "/image";
@@ -93,6 +94,10 @@ async function init() {
     if (inField) return;
     if (e.key === "Escape") cancelPlacing();
     else if (e.key === "Enter" && !btnCalibrate.disabled) onCalibrate();
+    else if (e.key === "h" && !e.repeat) setHighlightLines(true);
+  });
+  document.addEventListener("keyup", (e) => {
+    if (e.key === "h") setHighlightLines(false);
   });
   document.getElementById("trace-banner-cancel").addEventListener("click", cancelPlacing);
 
@@ -633,6 +638,20 @@ async function onSave() {
   } else {
     setStatus(`Save failed: ${data.error}`, "err");
   }
+}
+
+function setHighlightLines(on) {
+  svg.classList.toggle("highlight-lines", on);
+  const btn = document.getElementById("highlight-lines");
+  if (btn) btn.setAttribute("aria-pressed", String(on));
+}
+
+function initHighlightLines() {
+  const btn = document.getElementById("highlight-lines");
+  if (!btn) return;
+  btn.addEventListener("click", () => {
+    setHighlightLines(btn.getAttribute("aria-pressed") !== "true");
+  });
 }
 
 async function refreshLoadList() {

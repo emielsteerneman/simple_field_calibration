@@ -536,6 +536,17 @@ body.resizing * { cursor: col-resize !important; }
   stroke: var(--accent);
   stroke-opacity: 0.55;
   stroke-dasharray: 4 4;
+  transition: stroke-width 0.12s, stroke-opacity 0.12s;
+}
+#canvas.highlight-lines .bezier-path.projected {
+  stroke-opacity: 1;
+  stroke-width: 3.2;
+  stroke-dasharray: none;
+  filter: drop-shadow(0 0 4px var(--accent));
+}
+.action[aria-pressed="true"] {
+  background: var(--accent-faint);
+  color: var(--accent);
 }
 
 /* Placed point: filled cyan dot with thin crosshair */
