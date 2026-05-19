@@ -61,15 +61,37 @@ def _rvec_to_quat(rvec: np.ndarray) -> tuple[float, float, float, float]:
     return ((R[1, 0] - R[0, 1]) / s, (R[0, 2] + R[2, 0]) / s, (R[1, 2] + R[2, 1]) / s, 0.25 * s)
 
 
+# Corners and halfway-line intersections matter most for field coverage.
+_POINT_WEIGHTS: dict[str, float] = {
+    "TopLeftCorner": 3.0, "TopRightCorner": 3.0,
+    "BottomLeftCorner": 3.0, "BottomRightCorner": 3.0,
+    "HalfwayTop": 3.0, "HalfwayBottom": 3.0,
+}
+_POINT_WEIGHT_DEFAULT = 1.0
+
+
 def _build_pts(placed: dict, preset: str, overrides: dict | None):
     pts = {p.name: p for p in get_points(preset, overrides)}
-    image_pts, object_pts = [], []
+    names, image_pts, object_pts = [], [], []
     for name, px in placed.items():
         if name not in pts:
             continue
+        names.append(name)
         image_pts.append(px)
         object_pts.append(pts[name].p)
-    return pts, image_pts, object_pts
+    return pts, names, image_pts, object_pts
+
+
+def _weighted_rms(image_pts_np, object_pts_np, names, K, dist, rvec, tvec) -> float:
+    proj, _ = cv2.projectPoints(object_pts_np, rvec, tvec, K, dist)
+    proj = proj.reshape(-1, 2)
+    img = image_pts_np.reshape(-1, 2)
+    sse = w_sum = 0.0
+    for i, name in enumerate(names):
+        w = _POINT_WEIGHTS.get(name, _POINT_WEIGHT_DEFAULT)
+        sse += w * float(np.sum((proj[i] - img[i]) ** 2))
+        w_sum += w
+    return math.sqrt(sse / w_sum)
 
 
 def _cv2_solve_fixed(image_pts_np, object_pts_np, image_w, image_h, k1, k2, free_pp):
@@ -112,7 +134,7 @@ def search_distortion(
     """
     from scipy.optimize import minimize
 
-    pts, image_pts, object_pts = _build_pts(placed, preset, overrides)
+    pts, names, image_pts, object_pts = _build_pts(placed, preset, overrides)
     if len(image_pts) < 4:
         raise ValueError(f"Need at least 4 placed points (have {len(image_pts)})")
     n = len(image_pts)
@@ -122,21 +144,21 @@ def search_distortion(
 
     def cost(k1: float, k2: float) -> float:
         try:
-            rms, K, dist, rvec, tvec = _cv2_solve_fixed(
+            _, K, dist, rvec, tvec = _cv2_solve_fixed(
                 image_pts_np, object_pts_np, image_w, image_h, k1, k2, free_pp)
         except Exception:
             return 1e6
+        c = _weighted_rms(image_pts_np, object_pts_np, names, K, dist, rvec, tvec)
         if target_tz is not None:
             R, _ = cv2.Rodrigues(rvec)
             cam_tz = float((-R.T @ tvec.flatten())[2])
-            # Quadratic penalty normalised by target: 1 = 100% height error.
             tz_frac = (cam_tz - target_tz) / max(target_tz, 1.0)
-            rms += tz_frac ** 2
-        return rms
+            c += tz_frac ** 2
+        return c
 
-    # Coarse grid: 37 × 17 = 629 evals ≈ 0.9 s
-    k1_vals = np.linspace(-0.7, 0.2, 37)
-    k2_vals = np.linspace(-0.2, 0.6, 17)
+    # Full-spectrum grid: 150 × 100 = 15 000 evals ≈ 21 s
+    k1_vals = np.linspace(-0.8, 0.3, 150)
+    k2_vals = np.linspace(-0.5, 1.0, 100)
     best_cost, best_k1, best_k2 = 1e9, 0.0, 0.0
     for k1 in k1_vals:
         for k2 in k2_vals:
@@ -147,17 +169,18 @@ def search_distortion(
     log.info("grid: best cost=%.3f k1=%.4f k2=%.4f", best_cost, best_k1, best_k2)
 
     # Polish around grid winner with Nelder-Mead (shape (N+1, N) = (3, 2))
-    step = float(k1_vals[1] - k1_vals[0])
+    step_k1 = float(k1_vals[1] - k1_vals[0])
+    step_k2 = float(k2_vals[1] - k2_vals[0])
     initial_simplex = np.array([
-        [best_k1,        best_k2       ],
-        [best_k1 + step, best_k2       ],
-        [best_k1,        best_k2 + step],
+        [best_k1,             best_k2            ],
+        [best_k1 + step_k1,   best_k2            ],
+        [best_k1,             best_k2 + step_k2  ],
     ])
     result = minimize(
         lambda x: cost(float(x[0]), float(x[1])),
         x0=[best_k1, best_k2],
         method="Nelder-Mead",
-        options={"xatol": 0.001, "fatol": 0.005, "maxiter": 200,
+        options={"xatol": 0.0005, "fatol": 0.002, "maxiter": 300,
                  "initial_simplex": initial_simplex},
     )
     k1 = float(np.clip(result.x[0], -0.8, 0.3))
@@ -175,7 +198,7 @@ def solve(
     fixed_k2: float | None = None,
 ) -> dict:
     """placed: {pointName: [px, py]}."""
-    pts, image_pts, object_pts = _build_pts(placed, preset, overrides)
+    pts, _names, image_pts, object_pts = _build_pts(placed, preset, overrides)
 
     if len(image_pts) < 4:
         raise ValueError(f"Need at least 4 placed points (have {len(image_pts)})")

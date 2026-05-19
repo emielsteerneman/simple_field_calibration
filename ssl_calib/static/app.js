@@ -764,7 +764,7 @@ async function onSearchDistortion() {
   }
   const overrides = getOverrides();
   if (overrides === undefined) return;
-  setStatus("Searching k1/k2 — this takes a few seconds…");
+  setStatus("Full-spectrum search — 15 000 evals, ~20 s…");
   btnSearch.disabled = true;
   btnCalibrate.disabled = true;
   try {
