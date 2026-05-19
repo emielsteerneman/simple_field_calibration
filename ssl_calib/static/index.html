@@ -36,21 +36,24 @@
     <section class="block">
       <div class="block-label">solve</div>
       <div class="actions">
-        <select id="load-select" class="select">
+        <select id="load-select" class="action action-select">
           <option value="">load existing…</option>
         </select>
         <button id="calibrate" class="action action-primary">
           <span>calibrate</span><span class="action-glyph">→</span>
         </button>
+      </div>
+
+      <div class="save-row">
         <label class="named-input">
           <span class="named-input-label">name</span>
           <input id="save-name" class="named-input-field" type="text" placeholder="cam0" autocomplete="off" spellcheck="false">
         </label>
-        <button id="save" class="action" disabled>
-          <span>save yaml</span><span class="action-glyph">↓</span>
+        <button id="save" class="action save-button" disabled>
+          <span>save</span><span class="action-glyph">↓</span>
         </button>
-        <div id="save-hint" class="save-hint">→ <span id="save-hint-dir">calibrations/</span><span id="save-hint-name">…</span>.yml</div>
       </div>
+      <div id="save-hint" class="save-hint">→ <span id="save-hint-dir">calibrations/</span><span id="save-hint-name">…</span>.yml</div>
       <div class="k1-row">
         <label class="k1-label" for="k1-slider">k1 <span id="k1-auto" class="k1-auto">auto</span></label>
         <input id="k1-slider" class="k1-slider" type="range" min="-0.8" max="0.3" step="0.01" value="0">

@@ -181,7 +181,12 @@ body.resizing * { cursor: col-resize !important; }
 }
 
 /* Actions */
-.actions { display: flex; flex-direction: column; gap: 1px; }
+.actions {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin-bottom: 14px;     /* breathing room before the save row */
+}
 .save-hint {
   font-size: 10.5px;
   color: var(--fg-low);
@@ -246,6 +251,45 @@ body.resizing * { cursor: col-resize !important; }
 }
 .action-quiet .action-glyph { font-size: 11px; }
 
+/* Load-existing select, styled to match .action */
+.action-select {
+  appearance: none;
+  -webkit-appearance: none;
+  cursor: pointer;
+  padding-right: 30px;
+  background-color: transparent;
+  background-image:
+    linear-gradient(45deg,  transparent 50%, var(--fg-mid) 50%),
+    linear-gradient(135deg, var(--fg-mid) 50%, transparent 50%);
+  background-position: calc(100% - 16px) 50%, calc(100% - 12px) 50%;
+  background-size: 4px 4px, 4px 4px;
+  background-repeat: no-repeat;
+}
+.action-select:hover:not(:disabled) {
+  background-image:
+    linear-gradient(45deg,  transparent 50%, var(--accent) 50%),
+    linear-gradient(135deg, var(--accent) 50%, transparent 50%);
+}
+.action-select option { background: var(--surface); color: var(--fg); }
+
+/* Save row: name input + save button side by side, shared baseline */
+.save-row {
+  display: flex;
+  align-items: stretch;
+  gap: 1px;          /* one-pixel seam between the borders */
+}
+.save-row .named-input {
+  flex: 1;
+  min-width: 0;
+  margin-top: 0;     /* override the standalone -1px offset */
+}
+.save-row .save-button {
+  flex: 0 0 auto;
+  width: auto;
+  margin-top: 0;
+  padding: 9px 14px;
+}
+
 /* Named input: a labelled text field so the value isn't an orphan word */
 .named-input {
   display: flex;
@@ -253,7 +297,6 @@ body.resizing * { cursor: col-resize !important; }
   gap: 10px;
   padding: 9px 14px;
   border: 1px solid var(--rule-2);
-  margin-top: -1px;
   cursor: text;
   transition: border-color 0.15s;
 }
