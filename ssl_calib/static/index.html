@@ -42,14 +42,14 @@
         <button id="calibrate" class="action action-primary">
           <span>calibrate</span><span class="action-glyph">→</span>
         </button>
-        <input id="save-name" class="input" type="text" placeholder="name (e.g. cam0)" autocomplete="off" spellcheck="false">
+        <label class="named-input">
+          <span class="named-input-label">name</span>
+          <input id="save-name" class="named-input-field" type="text" placeholder="cam0" autocomplete="off" spellcheck="false">
+        </label>
         <button id="save" class="action" disabled>
           <span>save yaml</span><span class="action-glyph">↓</span>
         </button>
         <div id="save-hint" class="save-hint">→ <span id="save-hint-dir">calibrations/</span><span id="save-hint-name">…</span>.yml</div>
-        <button id="highlight-lines" class="action action-ghost" aria-pressed="false" title="hold h">
-          <span>highlight lines</span><span class="action-glyph">h</span>
-        </button>
       </div>
       <div class="k1-row">
         <label class="k1-label" for="k1-slider">k1 <span id="k1-auto" class="k1-auto">auto</span></label>
@@ -67,6 +67,9 @@
               title="Drag the handles on a projected line to trace the real line, then click refine.">
         <span>refine with traces <span id="refine-count" class="refine-count"></span></span>
         <span class="action-glyph">⟳</span>
+      </button>
+      <button id="highlight-lines" class="action action-quiet" aria-pressed="false" title="hold h">
+        <span>highlight lines</span><span class="action-glyph">h</span>
       </button>
       <div id="status" class="status">place at least four points · calibrate</div>
     </section>

@@ -228,6 +228,57 @@ body.resizing * { cursor: col-resize !important; }
 }
 .action-primary .action-glyph { color: var(--accent); }
 
+/* Quiet variant: smaller, faded — for auxiliary toggles like "highlight lines" */
+.action-quiet {
+  padding: 6px 12px 6px 14px;
+  font-size: 11px;
+  color: var(--fg-low);
+  border-color: var(--rule);
+}
+.action-quiet:hover:not(:disabled) {
+  color: var(--fg-mid);
+  border-color: var(--rule-2);
+}
+.action-quiet[aria-pressed="true"] {
+  color: var(--accent);
+  border-color: var(--accent-dim);
+  background: var(--accent-faint);
+}
+.action-quiet .action-glyph { font-size: 11px; }
+
+/* Named input: a labelled text field so the value isn't an orphan word */
+.named-input {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 14px;
+  border: 1px solid var(--rule-2);
+  margin-top: -1px;
+  cursor: text;
+  transition: border-color 0.15s;
+}
+.named-input:focus-within { border-color: var(--fg-mid); }
+.named-input-label {
+  font-size: 9.5px;
+  letter-spacing: 0.22em;
+  text-transform: uppercase;
+  color: var(--fg-low);
+  user-select: none;
+}
+.named-input-field {
+  flex: 1;
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 300;
+  color: var(--fg);
+  background: transparent;
+  border: none;
+  outline: none;
+  padding: 0;
+  min-width: 0;
+}
+.named-input-field::placeholder { color: var(--fg-faint); }
+
 /* k1 slider row */
 .k1-row {
   display: flex;
