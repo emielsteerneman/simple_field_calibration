@@ -43,9 +43,15 @@ const k1Slider = document.getElementById("k1-slider");
 const k1Value = document.getElementById("k1-value");
 const k1Auto = document.getElementById("k1-auto");
 const k1Reset = document.getElementById("k1-reset");
+const k2Slider = document.getElementById("k2-slider");
+const k2Value = document.getElementById("k2-value");
+const k2Auto = document.getElementById("k2-auto");
+const k2Reset = document.getElementById("k2-reset");
+const btnSearch = document.getElementById("search-distortion");
 
 // null = auto (solver chooses); number = user-locked value
 let fixedK1 = null;
+let fixedK2 = null;
 
 const NAME_RE = /^[A-Za-z0-9._-]+$/;
 
@@ -117,6 +123,23 @@ async function init() {
     k1Auto.hidden = false;
     if (state.placed.size >= 4) onCalibrate();
   });
+
+  k2Slider.addEventListener("input", () => {
+    fixedK2 = parseFloat(k2Slider.value);
+    k2Value.textContent = fixedK2.toFixed(2);
+    k2Auto.hidden = true;
+    clearTimeout(k1DebounceTimer);
+    k1DebounceTimer = setTimeout(() => { if (state.placed.size >= 4) onCalibrate(); }, 150);
+  });
+  k2Reset.addEventListener("click", () => {
+    fixedK2 = null;
+    k2Slider.value = "0";
+    k2Value.textContent = "0.00";
+    k2Auto.hidden = false;
+    if (state.placed.size >= 4) onCalibrate();
+  });
+
+  btnSearch.addEventListener("click", onSearchDistortion);
   // Capture-phase: while a handle is being placed, the next click commits
   // it — regardless of which descendant element it lands on (handles and
   // bezier hit-paths normally stopPropagation, hiding the click from the
@@ -729,6 +752,45 @@ function setCaption(id, value) {
   if (el) el.textContent = value;
 }
 
+async function onSearchDistortion() {
+  if (state.placed.size < 4) {
+    setStatus(`Need at least 4 placed points (have ${state.placed.size}).`, "err");
+    return;
+  }
+  const overrides = getOverrides();
+  if (overrides === undefined) return;
+  setStatus("Searching k1/k2 — this takes a few seconds…");
+  btnSearch.disabled = true;
+  btnCalibrate.disabled = true;
+  try {
+    const placed = Object.fromEntries(state.placed);
+    const resp = await fetch("/search_distortion", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        placed, image_w: state.imgW, image_h: state.imgH,
+        preset: presetSel.value, overrides,
+      }),
+    });
+    const data = await resp.json();
+    if (!resp.ok) { setStatus(`Error: ${data.error || resp.statusText}`, "err"); return; }
+    fixedK1 = data.k1;
+    fixedK2 = data.k2;
+    k1Slider.value = data.k1;
+    k1Value.textContent = data.k1.toFixed(2);
+    k1Auto.hidden = true;
+    k2Slider.value = data.k2;
+    k2Value.textContent = data.k2.toFixed(2);
+    k2Auto.hidden = true;
+    await onCalibrate();
+  } catch (e) {
+    setStatus(`Error: ${e}`, "err");
+  } finally {
+    btnSearch.disabled = false;
+    btnCalibrate.disabled = false;
+  }
+}
+
 async function onCalibrate() {
   if (state.placed.size < 4) {
     setStatus(`Need at least 4 placed points (have ${state.placed.size}).`, "err");
@@ -748,6 +810,7 @@ async function onCalibrate() {
         placed, traced, image_w: state.imgW, image_h: state.imgH,
         preset: presetSel.value, overrides,
         ...(fixedK1 !== null ? { fixed_k1: fixedK1 } : {}),
+        ...(fixedK2 !== null ? { fixed_k2: fixedK2 } : {}),
       }),
     });
     const data = await resp.json();
@@ -762,20 +825,32 @@ async function onCalibrate() {
     const dof = data.distortion_dof;
     const pp = data.free_principal_point ? "free pp" : "fixed pp";
     const k1Locked = data.fixed_k1 !== null && data.fixed_k1 !== undefined;
-    // When solver returns the actual k1 used, sync the slider display
+    const k2Locked = data.fixed_k2 !== null && data.fixed_k2 !== undefined;
+    // Mirror solved values back to sliders when in auto mode
     if (!k1Locked) {
-      const solvedK1 = data.calibration.distortion_k1;
-      k1Slider.value = Math.max(-0.8, Math.min(0.3, solvedK1));
-      k1Value.textContent = solvedK1.toFixed(2);
+      const v = data.calibration.distortion_k1;
+      k1Slider.value = Math.max(-0.8, Math.min(0.3, v));
+      k1Value.textContent = v.toFixed(2);
       k1Auto.hidden = false;
     }
-    let msg = `Solved — RMS ${data.rms_px.toFixed(2)} px (k1${k1Locked ? `=${data.fixed_k1.toFixed(2)} fixed` : (dof >= 1 ? "" : "=0")}, k2${dof >= 2 ? "" : "=0"}, ${pp}).`;
-    if (!k1Locked) {
+    if (!k2Locked) {
+      const v = data.calibration.distortion_k2;
+      k2Slider.value = Math.max(-0.5, Math.min(1.0, v));
+      k2Value.textContent = v.toFixed(2);
+      k2Auto.hidden = false;
+    }
+    const bothLocked = k1Locked && k2Locked;
+    let msg = `Solved — RMS ${data.rms_px.toFixed(2)} px (`;
+    msg += k1Locked ? `k1=${data.fixed_k1.toFixed(2)}` : `k1${dof >= 1 ? "" : "=0"}`;
+    msg += ", ";
+    msg += k2Locked ? `k2=${data.fixed_k2.toFixed(2)}` : `k2${dof >= 2 ? "" : "=0"}`;
+    msg += `, ${pp}).`;
+    if (!bothLocked) {
       if (dof === 0) msg += ` Lines will appear straight — place a 5th point to unlock k1.`;
       else if (dof === 1) msg += ` Place a 6th point to unlock k2.`;
       else if (!data.free_principal_point) msg += ` Place a 9th point to free the principal point.`;
     }
-    setStatus(msg, dof === 0 && !k1Locked ? "" : "ok");
+    setStatus(msg, dof === 0 && !bothLocked ? "" : "ok");
   } catch (e) {
     setStatus(`Error: ${e}`, "err");
   } finally {

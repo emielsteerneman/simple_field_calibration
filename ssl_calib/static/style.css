@@ -296,6 +296,7 @@ body.resizing * { cursor: col-resize !important; }
   transition: color 0.15s;
 }
 .k1-reset:hover { color: var(--fg-mid); }
+.k2-row { border-top: 1px solid var(--rule); margin-top: 0; }
 
 /* Status */
 .status {

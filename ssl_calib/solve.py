@@ -61,26 +61,90 @@ def _rvec_to_quat(rvec: np.ndarray) -> tuple[float, float, float, float]:
     return ((R[1, 0] - R[0, 1]) / s, (R[0, 2] + R[2, 0]) / s, (R[1, 2] + R[2, 1]) / s, 0.25 * s)
 
 
-def solve(
-    placed: dict,
-    image_w: int, image_h: int,
-    preset: str, overrides: dict | None,
-    traced: dict | None = None,
-    fixed_k1: float | None = None,
-) -> dict:
-    """placed: {pointName: [px, py]}.
-    traced: {lineName: [[x,y]]*4} — user-traced cubic beziers for known-straight
-            field lines. Optional; when non-empty, the solver adds plumb-line
-            residuals which stabilises (k1, k2) under heavy radial distortion.
-    """
+def _build_pts(placed: dict, preset: str, overrides: dict | None):
     pts = {p.name: p for p in get_points(preset, overrides)}
-
     image_pts, object_pts = [], []
     for name, px in placed.items():
         if name not in pts:
             continue
         image_pts.append(px)
         object_pts.append(pts[name].p)
+    return pts, image_pts, object_pts
+
+
+def _cv2_solve_fixed(image_pts_np, object_pts_np, image_w, image_h, k1, k2, free_pp):
+    """Run cv2.calibrateCamera with k1 and k2 frozen. Returns (rms, K, dist, rvec, tvec)."""
+    f_init = float(max(image_w, image_h))
+    K_init = np.array([
+        [f_init, 0, image_w / 2.0],
+        [0, f_init, image_h / 2.0],
+        [0, 0, 1],
+    ], dtype=np.float64)
+    dist_init = np.array([k1, k2, 0.0, 0.0, 0.0])
+    flags = (
+        cv2.CALIB_USE_INTRINSIC_GUESS
+        | cv2.CALIB_FIX_ASPECT_RATIO
+        | cv2.CALIB_ZERO_TANGENT_DIST
+        | cv2.CALIB_FIX_K3
+        | cv2.CALIB_FIX_K1
+        | cv2.CALIB_FIX_K2
+    )
+    if not free_pp:
+        flags |= cv2.CALIB_FIX_PRINCIPAL_POINT
+    rms, K, dist, rvecs, tvecs = cv2.calibrateCamera(
+        [object_pts_np], [image_pts_np],
+        (image_w, image_h), K_init, dist_init, flags=flags,
+    )
+    return rms, K, dist, rvecs[0], tvecs[0]
+
+
+def search_distortion(
+    placed: dict,
+    image_w: int, image_h: int,
+    preset: str, overrides: dict | None,
+) -> tuple[float, float]:
+    """Find (k1, k2) that minimises reprojection RMS with both frozen.
+    Each evaluation freezes k1+k2 and solves only fx+pose — well-conditioned.
+    """
+    from scipy.optimize import minimize
+
+    pts, image_pts, object_pts = _build_pts(placed, preset, overrides)
+    if len(image_pts) < 4:
+        raise ValueError(f"Need at least 4 placed points (have {len(image_pts)})")
+    n = len(image_pts)
+    image_pts_np = np.asarray(image_pts, dtype=np.float32).reshape(-1, 1, 2)
+    object_pts_np = np.asarray(object_pts, dtype=np.float32).reshape(-1, 1, 3)
+    free_pp = n >= 9
+
+    calls = [0]
+    def cost(x):
+        k1, k2 = float(x[0]), float(x[1])
+        try:
+            rms, *_ = _cv2_solve_fixed(image_pts_np, object_pts_np, image_w, image_h, k1, k2, free_pp)
+        except Exception:
+            rms = 1e6
+        calls[0] += 1
+        return rms
+
+    result = minimize(cost, x0=[0.0, 0.0], method="Nelder-Mead",
+                      options={"xatol": 0.002, "fatol": 0.01, "maxiter": 300})
+    log.info("distortion search: %d evals, best rms=%.3f k1=%.4f k2=%.4f",
+             calls[0], result.fun, result.x[0], result.x[1])
+    k1 = float(np.clip(result.x[0], -0.8, 0.3))
+    k2 = float(np.clip(result.x[1], -0.5, 1.0))
+    return k1, k2
+
+
+def solve(
+    placed: dict,
+    image_w: int, image_h: int,
+    preset: str, overrides: dict | None,
+    traced: dict | None = None,
+    fixed_k1: float | None = None,
+    fixed_k2: float | None = None,
+) -> dict:
+    """placed: {pointName: [px, py]}."""
+    pts, image_pts, object_pts = _build_pts(placed, preset, overrides)
 
     if len(image_pts) < 4:
         raise ValueError(f"Need at least 4 placed points (have {len(image_pts)})")
@@ -88,48 +152,51 @@ def solve(
     image_pts_np = np.asarray(image_pts, dtype=np.float32).reshape(-1, 1, 2)
     object_pts_np = np.asarray(object_pts, dtype=np.float32).reshape(-1, 1, 3)
 
-    f_init = float(max(image_w, image_h))
-    K_init = np.array([
-        [f_init, 0, image_w / 2.0],
-        [0, f_init, image_h / 2.0],
-        [0, 0, 1],
-    ], dtype=np.float64)
-
     n = len(image_pts)
     n_lines = sum(1 for c in (traced or {}).values()
                   if np.asarray(c, dtype=np.float64).shape == (4, 2))
 
     log.info("solve: %d points, %d traced lines, image %dx%d", n, n_lines, image_w, image_h)
 
+    both_fixed = fixed_k1 is not None and fixed_k2 is not None
     free_k1 = n >= 5 and fixed_k1 is None
-    free_k2 = n >= 6 and fixed_k1 is None
+    free_k2 = n >= 6 and fixed_k2 is None and not both_fixed
     free_pp = n >= 9
     distortion_dof = (1 if free_k1 else 0) + (1 if free_k2 else 0)
 
-    dist_init = np.zeros(5)
-    if fixed_k1 is not None:
-        dist_init[0] = fixed_k1
-
-    flags = (
-        cv2.CALIB_USE_INTRINSIC_GUESS
-        | cv2.CALIB_FIX_ASPECT_RATIO
-        | cv2.CALIB_ZERO_TANGENT_DIST
-        | cv2.CALIB_FIX_K3
-    )
-    if not free_k1: flags |= cv2.CALIB_FIX_K1
-    if not free_k2: flags |= cv2.CALIB_FIX_K2
-    if not free_pp: flags |= cv2.CALIB_FIX_PRINCIPAL_POINT
-
-    log.info("cv2 solve: free k1=%s k2=%s pp=%s%s", free_k1, free_k2, free_pp,
-             f"  fixed_k1={fixed_k1:.4f}" if fixed_k1 is not None else "")
-
-    rms, K, dist, rvecs, tvecs = cv2.calibrateCamera(
-        [object_pts_np], [image_pts_np],
-        (image_w, image_h),
-        K_init, dist_init,
-        flags=flags,
-    )
-    rvec, tvec = rvecs[0], tvecs[0]
+    if both_fixed:
+        rms, K, dist, rvec, tvec = _cv2_solve_fixed(
+            image_pts_np, object_pts_np, image_w, image_h,
+            fixed_k1, fixed_k2, free_pp,
+        )
+        log.info("cv2 solve: fixed k1=%.4f k2=%.4f pp=%s", fixed_k1, fixed_k2, free_pp)
+    else:
+        f_init = float(max(image_w, image_h))
+        K_init = np.array([
+            [f_init, 0, image_w / 2.0],
+            [0, f_init, image_h / 2.0],
+            [0, 0, 1],
+        ], dtype=np.float64)
+        dist_init = np.array([
+            fixed_k1 if fixed_k1 is not None else 0.0,
+            fixed_k2 if fixed_k2 is not None else 0.0,
+            0.0, 0.0, 0.0,
+        ])
+        flags = (
+            cv2.CALIB_USE_INTRINSIC_GUESS
+            | cv2.CALIB_FIX_ASPECT_RATIO
+            | cv2.CALIB_ZERO_TANGENT_DIST
+            | cv2.CALIB_FIX_K3
+        )
+        if not free_k1: flags |= cv2.CALIB_FIX_K1
+        if not free_k2: flags |= cv2.CALIB_FIX_K2
+        if not free_pp: flags |= cv2.CALIB_FIX_PRINCIPAL_POINT
+        log.info("cv2 solve: free k1=%s k2=%s pp=%s", free_k1, free_k2, free_pp)
+        rms, K, dist, rvecs, tvecs = cv2.calibrateCamera(
+            [object_pts_np], [image_pts_np],
+            (image_w, image_h), K_init, dist_init, flags=flags,
+        )
+        rvec, tvec = rvecs[0], tvecs[0]
 
     fx = float(K[0, 0])
     cx, cy = float(K[0, 2]), float(K[1, 2])
@@ -161,6 +228,7 @@ def solve(
         "rms_px": float(rms),
         "distortion_dof": distortion_dof,
         "fixed_k1": fixed_k1,
+        "fixed_k2": fixed_k2,
         "free_principal_point": free_pp,
         "n_points": n,
         "n_lines": n_lines,

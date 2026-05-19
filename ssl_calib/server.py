@@ -56,6 +56,7 @@ def build_app(image_path: Path, calibrations_dir: Path, cam_id: int) -> web.Appl
         body = await request.json()
         try:
             fk1 = body.get("fixed_k1")
+            fk2 = body.get("fixed_k2")
             result = solve.solve(
                 placed=body["placed"],
                 image_w=int(body["image_w"]),
@@ -64,6 +65,7 @@ def build_app(image_path: Path, calibrations_dir: Path, cam_id: int) -> web.Appl
                 overrides=body.get("overrides"),
                 traced=body.get("traced"),
                 fixed_k1=float(fk1) if fk1 is not None else None,
+                fixed_k2=float(fk2) if fk2 is not None else None,
             )
         except ValueError as e:
             return web.json_response({"error": str(e)}, status=400)
@@ -71,6 +73,23 @@ def build_app(image_path: Path, calibrations_dir: Path, cam_id: int) -> web.Appl
             log.exception("calibrate failed")
             return web.json_response({"error": str(e)}, status=500)
         return web.json_response(result)
+
+    async def search_distortion(request: web.Request) -> web.Response:
+        body = await request.json()
+        try:
+            k1, k2 = solve.search_distortion(
+                placed=body["placed"],
+                image_w=int(body["image_w"]),
+                image_h=int(body["image_h"]),
+                preset=body.get("preset", "divB"),
+                overrides=body.get("overrides"),
+            )
+        except ValueError as e:
+            return web.json_response({"error": str(e)}, status=400)
+        except Exception as e:
+            log.exception("search_distortion failed")
+            return web.json_response({"error": str(e)}, status=500)
+        return web.json_response({"k1": k1, "k2": k2})
 
     async def save(request: web.Request) -> web.Response:
         body = await request.json()
@@ -119,6 +138,7 @@ def build_app(image_path: Path, calibrations_dir: Path, cam_id: int) -> web.Appl
     app.router.add_get("/image", get_image)
     app.router.add_post("/geometry", geometry)
     app.router.add_post("/calibrate", calibrate)
+    app.router.add_post("/search_distortion", search_distortion)
     app.router.add_post("/save", save)
     app.router.add_get("/calibrations", list_calibrations)
     app.router.add_get("/calibrations/{name}", get_calibration)
