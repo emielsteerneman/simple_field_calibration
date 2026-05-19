@@ -47,8 +47,8 @@ const k2Slider = document.getElementById("k2-slider");
 const k2Value = document.getElementById("k2-value");
 const k2Auto = document.getElementById("k2-auto");
 const k2Reset = document.getElementById("k2-reset");
-const tzInput = document.getElementById("tz-input");
-const btnSearch = document.getElementById("search-distortion");
+const btnRefine = document.getElementById("refine-traces");
+const refineCount = document.getElementById("refine-count");
 
 // null = auto (solver chooses); number = user-locked value
 let fixedK1 = null;
@@ -140,11 +140,7 @@ async function init() {
     if (state.placed.size >= 4) onCalibrate();
   });
 
-  btnSearch.addEventListener("click", onSearchDistortion);
-
-  const savedTz = localStorage.getItem("ssl_calib_tz");
-  if (savedTz) tzInput.value = savedTz;
-  tzInput.addEventListener("change", () => localStorage.setItem("ssl_calib_tz", tzInput.value));
+  btnRefine.addEventListener("click", onRefine);
   // Capture-phase: while a handle is being placed, the next click commits
   // it — regardless of which descendant element it lands on (handles and
   // bezier hit-paths normally stopPropagation, hiding the click from the
@@ -413,7 +409,9 @@ function updateHandlePreview(x, y) {
   const ctrl = tracedCtrl(line);
   const handles = [ctrl[1].slice(), ctrl[2].slice()];
   handles[state.placingHandle.index] = [x, y];
+  const isNewTrace = !state.traced.has(line.name);
   state.traced.set(line.name, handles);
+  if (isNewTrace) refreshRefineEnabled();
   redraw();
 }
 
@@ -749,6 +747,7 @@ function refreshAll() {
   renderSidebarPoints();
   refreshStatus();
   refreshCanvasPrompt();
+  refreshRefineEnabled();
   redraw();
 }
 
@@ -757,56 +756,29 @@ function setCaption(id, value) {
   if (el) el.textContent = value;
 }
 
-async function onSearchDistortion() {
+async function onRefine() {
   if (state.placed.size < 4) {
     setStatus(`Need at least 4 placed points (have ${state.placed.size}).`, "err");
     return;
   }
-  const overrides = getOverrides();
-  if (overrides === undefined) return;
-  setStatus("Full-spectrum search — 15 000 evals, ~20 s…");
-  btnSearch.disabled = true;
-  btnCalibrate.disabled = true;
-  try {
-    const placed = Object.fromEntries(state.placed);
-    const tzVal = parseFloat(tzInput.value);
-    const resp = await fetch("/search_distortion", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        placed, image_w: state.imgW, image_h: state.imgH,
-        preset: presetSel.value, overrides,
-        target_tz: isFinite(tzVal) && tzVal > 0 ? tzVal : null,
-      }),
-    });
-    const data = await resp.json();
-    if (!resp.ok) { setStatus(`Error: ${data.error || resp.statusText}`, "err"); return; }
-    fixedK1 = data.k1;
-    fixedK2 = data.k2;
-    k1Slider.value = data.k1;
-    k1Value.textContent = data.k1.toFixed(2);
-    k1Auto.hidden = true;
-    k2Slider.value = data.k2;
-    k2Value.textContent = data.k2.toFixed(2);
-    k2Auto.hidden = true;
-    await onCalibrate();
-  } catch (e) {
-    setStatus(`Error: ${e}`, "err");
-  } finally {
-    btnSearch.disabled = false;
-    btnCalibrate.disabled = false;
+  const traced = tracedPayload();
+  if (Object.keys(traced).length === 0) {
+    setStatus("Drag a handle on a projected line to trace the real line first.", "err");
+    return;
   }
+  await onCalibrate({ useSegment: true });
 }
 
-async function onCalibrate() {
+async function onCalibrate({ useSegment = false } = {}) {
   if (state.placed.size < 4) {
     setStatus(`Need at least 4 placed points (have ${state.placed.size}).`, "err");
     return;
   }
   const overrides = getOverrides();
   if (overrides === undefined) return;
-  setStatus("Solving…");
+  setStatus(useSegment ? "Refining with traces…" : "Solving…");
   btnCalibrate.disabled = true;
+  btnRefine.disabled = true;
   try {
     const placed = Object.fromEntries(state.placed);
     const traced = tracedPayload();
@@ -816,6 +788,7 @@ async function onCalibrate() {
       body: JSON.stringify({
         placed, traced, image_w: state.imgW, image_h: state.imgH,
         preset: presetSel.value, overrides,
+        use_segment: useSegment,
         ...(fixedK1 !== null ? { fixed_k1: fixedK1 } : {}),
         ...(fixedK2 !== null ? { fixed_k2: fixedK2 } : {}),
       }),
@@ -873,7 +846,14 @@ async function onCalibrate() {
     setStatus(`Error: ${e}`, "err");
   } finally {
     btnCalibrate.disabled = false;
+    refreshRefineEnabled();
   }
+}
+
+function refreshRefineEnabled() {
+  const nTraces = state.traced ? state.traced.size : 0;
+  btnRefine.disabled = state.placed.size < 4 || nTraces === 0;
+  refineCount.textContent = nTraces > 0 ? `(${nTraces})` : "";
 }
 
 function refreshSaveHint() {

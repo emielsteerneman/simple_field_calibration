@@ -297,19 +297,12 @@ body.resizing * { cursor: col-resize !important; }
 }
 .k1-reset:hover { color: var(--fg-mid); }
 .k2-row { border-top: 1px solid var(--rule); margin-top: 0; }
-.tz-row  { border-top: 1px solid var(--rule); margin-top: 0; }
-.tz-input {
-  flex: 1;
-  background: transparent;
-  border: none;
-  color: var(--fg-mid);
-  font-family: inherit;
-  font-size: 11px;
-  text-align: right;
-  outline: none;
-  min-width: 0;
+.refine-count {
+  color: var(--fg-faint);
+  font-size: 10px;
+  letter-spacing: 0.03em;
+  margin-left: 2px;
 }
-.tz-input:focus { color: var(--fg); }
 
 /* Status */
 .status {
