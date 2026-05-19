@@ -126,8 +126,16 @@ def search_distortion(
         calls[0] += 1
         return rms
 
+    # Explicit simplex — default zero-perturbation (0.00025) keeps NM stuck at origin.
+    initial_simplex = np.array([
+        [ 0.0,  0.0],
+        [-0.4,  0.0],
+        [ 0.1,  0.0],
+        [-0.2,  0.4],
+    ])
     result = minimize(cost, x0=[0.0, 0.0], method="Nelder-Mead",
-                      options={"xatol": 0.002, "fatol": 0.01, "maxiter": 300})
+                      options={"xatol": 0.002, "fatol": 0.01, "maxiter": 400,
+                               "initial_simplex": initial_simplex})
     log.info("distortion search: %d evals, best rms=%.3f k1=%.4f k2=%.4f",
              calls[0], result.fun, result.x[0], result.x[1])
     k1 = float(np.clip(result.x[0], -0.8, 0.3))
