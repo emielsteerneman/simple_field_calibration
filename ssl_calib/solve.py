@@ -102,9 +102,13 @@ def search_distortion(
     placed: dict,
     image_w: int, image_h: int,
     preset: str, overrides: dict | None,
+    target_tz: float | None = None,
 ) -> tuple[float, float]:
-    """Find (k1, k2) that minimises reprojection RMS with both frozen.
-    Each evaluation freezes k1+k2 and solves only fx+pose — well-conditioned.
+    """Grid search over (k1, k2) with both frozen at each eval (well-conditioned).
+
+    When target_tz is given (camera height above field in mm), a height penalty
+    is added to the cost so physically implausible solutions are rejected.
+    Without it the RMS landscape is monotone toward extreme k1 — degenerate.
     """
     from scipy.optimize import minimize
 
@@ -116,30 +120,49 @@ def search_distortion(
     object_pts_np = np.asarray(object_pts, dtype=np.float32).reshape(-1, 1, 3)
     free_pp = n >= 9
 
-    calls = [0]
-    def cost(x):
-        k1, k2 = float(x[0]), float(x[1])
+    def cost(k1: float, k2: float) -> float:
         try:
-            rms, *_ = _cv2_solve_fixed(image_pts_np, object_pts_np, image_w, image_h, k1, k2, free_pp)
+            rms, K, dist, rvec, tvec = _cv2_solve_fixed(
+                image_pts_np, object_pts_np, image_w, image_h, k1, k2, free_pp)
         except Exception:
-            rms = 1e6
-        calls[0] += 1
+            return 1e6
+        if target_tz is not None:
+            R, _ = cv2.Rodrigues(rvec)
+            cam_tz = float((-R.T @ tvec.flatten())[2])
+            # Quadratic penalty normalised by target: 1 = 100% height error.
+            tz_frac = (cam_tz - target_tz) / max(target_tz, 1.0)
+            rms += tz_frac ** 2
         return rms
 
-    # Explicit simplex — default zero-perturbation (0.00025) keeps NM stuck at origin.
+    # Coarse grid: 37 × 17 = 629 evals ≈ 0.9 s
+    k1_vals = np.linspace(-0.7, 0.2, 37)
+    k2_vals = np.linspace(-0.2, 0.6, 17)
+    best_cost, best_k1, best_k2 = 1e9, 0.0, 0.0
+    for k1 in k1_vals:
+        for k2 in k2_vals:
+            c = cost(float(k1), float(k2))
+            if c < best_cost:
+                best_cost, best_k1, best_k2 = c, float(k1), float(k2)
+
+    log.info("grid: best cost=%.3f k1=%.4f k2=%.4f", best_cost, best_k1, best_k2)
+
+    # Polish around grid winner with Nelder-Mead (shape (N+1, N) = (3, 2))
+    step = float(k1_vals[1] - k1_vals[0])
     initial_simplex = np.array([
-        [ 0.0,  0.0],
-        [-0.4,  0.0],
-        [ 0.1,  0.0],
-        [-0.2,  0.4],
+        [best_k1,        best_k2       ],
+        [best_k1 + step, best_k2       ],
+        [best_k1,        best_k2 + step],
     ])
-    result = minimize(cost, x0=[0.0, 0.0], method="Nelder-Mead",
-                      options={"xatol": 0.002, "fatol": 0.01, "maxiter": 400,
-                               "initial_simplex": initial_simplex})
-    log.info("distortion search: %d evals, best rms=%.3f k1=%.4f k2=%.4f",
-             calls[0], result.fun, result.x[0], result.x[1])
+    result = minimize(
+        lambda x: cost(float(x[0]), float(x[1])),
+        x0=[best_k1, best_k2],
+        method="Nelder-Mead",
+        options={"xatol": 0.001, "fatol": 0.005, "maxiter": 200,
+                 "initial_simplex": initial_simplex},
+    )
     k1 = float(np.clip(result.x[0], -0.8, 0.3))
     k2 = float(np.clip(result.x[1], -0.5, 1.0))
+    log.info("polish: best cost=%.3f k1=%.4f k2=%.4f", result.fun, k1, k2)
     return k1, k2
 
 

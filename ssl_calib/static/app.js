@@ -47,6 +47,7 @@ const k2Slider = document.getElementById("k2-slider");
 const k2Value = document.getElementById("k2-value");
 const k2Auto = document.getElementById("k2-auto");
 const k2Reset = document.getElementById("k2-reset");
+const tzInput = document.getElementById("tz-input");
 const btnSearch = document.getElementById("search-distortion");
 
 // null = auto (solver chooses); number = user-locked value
@@ -140,6 +141,10 @@ async function init() {
   });
 
   btnSearch.addEventListener("click", onSearchDistortion);
+
+  const savedTz = localStorage.getItem("ssl_calib_tz");
+  if (savedTz) tzInput.value = savedTz;
+  tzInput.addEventListener("change", () => localStorage.setItem("ssl_calib_tz", tzInput.value));
   // Capture-phase: while a handle is being placed, the next click commits
   // it — regardless of which descendant element it lands on (handles and
   // bezier hit-paths normally stopPropagation, hiding the click from the
@@ -764,12 +769,14 @@ async function onSearchDistortion() {
   btnCalibrate.disabled = true;
   try {
     const placed = Object.fromEntries(state.placed);
+    const tzVal = parseFloat(tzInput.value);
     const resp = await fetch("/search_distortion", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
         placed, image_w: state.imgW, image_h: state.imgH,
         preset: presetSel.value, overrides,
+        target_tz: isFinite(tzVal) && tzVal > 0 ? tzVal : null,
       }),
     });
     const data = await resp.json();

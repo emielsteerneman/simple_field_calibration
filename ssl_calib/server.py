@@ -77,12 +77,14 @@ def build_app(image_path: Path, calibrations_dir: Path, cam_id: int) -> web.Appl
     async def search_distortion(request: web.Request) -> web.Response:
         body = await request.json()
         try:
+            ttz = body.get("target_tz")
             k1, k2 = solve.search_distortion(
                 placed=body["placed"],
                 image_w=int(body["image_w"]),
                 image_h=int(body["image_h"]),
                 preset=body.get("preset", "divB"),
                 overrides=body.get("overrides"),
+                target_tz=float(ttz) if ttz is not None else None,
             )
         except ValueError as e:
             return web.json_response({"error": str(e)}, status=400)
