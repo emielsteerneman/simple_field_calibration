@@ -180,13 +180,8 @@ body.resizing * { cursor: col-resize !important; }
   font-feature-settings: "tnum";
 }
 
-/* Actions */
-.actions {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  margin-bottom: 14px;     /* breathing room before the save row */
-}
+/* Give the primary calibrate button breathing room before the save row */
+.action-primary { margin-bottom: 8px; }
 .save-hint {
   font-size: 10.5px;
   color: var(--fg-low);
