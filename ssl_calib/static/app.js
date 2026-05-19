@@ -847,17 +847,28 @@ async function onCalibrate() {
       k2Auto.hidden = false;
     }
     const bothLocked = k1Locked && k2Locked;
-    let msg = `Solved — RMS ${data.rms_px.toFixed(2)} px (`;
-    msg += k1Locked ? `k1=${data.fixed_k1.toFixed(2)}` : `k1${dof >= 1 ? "" : "=0"}`;
-    msg += ", ";
-    msg += k2Locked ? `k2=${data.fixed_k2.toFixed(2)}` : `k2${dof >= 2 ? "" : "=0"}`;
-    msg += `, ${pp}).`;
-    if (!bothLocked) {
-      if (dof === 0) msg += ` Lines will appear straight — place a 5th point to unlock k1.`;
-      else if (dof === 1) msg += ` Place a 6th point to unlock k2.`;
-      else if (!data.free_principal_point) msg += ` Place a 9th point to free the principal point.`;
+    let msg, msgKind;
+    if (data.segment_solver) {
+      const k1v = data.calibration.distortion_k1.toFixed(3);
+      const k2v = data.calibration.distortion_k2.toFixed(3);
+      const tz = data.calibration.derived_camera_world_tz;
+      msg = `Segment solver — RMS ${data.rms_px.toFixed(2)} px · k1=${k1v} k2=${k2v} · tz=${(tz/1000).toFixed(2)} m (${data.n_lines} lines).`;
+      msgKind = "ok";
+    } else {
+      const pp = data.free_principal_point ? "free pp" : "fixed pp";
+      msg = `Solved — RMS ${data.rms_px.toFixed(2)} px (`;
+      msg += k1Locked ? `k1=${data.fixed_k1.toFixed(2)}` : `k1${dof >= 1 ? "" : "=0"}`;
+      msg += ", ";
+      msg += k2Locked ? `k2=${data.fixed_k2.toFixed(2)}` : `k2${dof >= 2 ? "" : "=0"}`;
+      msg += `, ${pp}).`;
+      if (!bothLocked) {
+        if (dof === 0) msg += ` Lines will appear straight — place a 5th point to unlock k1.`;
+        else if (dof === 1) msg += ` Place a 6th point to unlock k2.`;
+        else if (!data.free_principal_point) msg += ` Place a 9th point to free the principal point.`;
+      }
+      msgKind = dof === 0 && !bothLocked ? "" : "ok";
     }
-    setStatus(msg, dof === 0 && !bothLocked ? "" : "ok");
+    setStatus(msg, msgKind);
   } catch (e) {
     setStatus(`Error: ${e}`, "err");
   } finally {

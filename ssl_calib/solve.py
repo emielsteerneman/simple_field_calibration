@@ -1,9 +1,12 @@
 """Calibration solve from named field-point placements.
 
-User-traced cubic beziers may be passed via `traced` for visual cross-check
-against the projected field lines. They are persisted in the session sidecar
-but do NOT currently feed the solver — earlier experiments with plumb-line
-joint refinement destabilised the wide-angle case in practice.
+Two solvers are available:
+- solve(): cv2.calibrateCamera, fast, used when no traced beziers are present.
+- solve_segment(): scipy least_squares with combined point + line residuals
+  (TVCalib-style). Called automatically when traced beziers are provided.
+  Line residuals compare projected 3D field-line samples against user-traced
+  cubic bezier samples, breaking the (fx, tz, k1) degeneracy that plagues the
+  flat-field single-image case.
 """
 
 from __future__ import annotations
@@ -286,6 +289,216 @@ def solve(
         "free_principal_point": free_pp,
         "n_points": n,
         "n_lines": n_lines,
+        "calibration": {
+            "focal_length": fx,
+            "principal_point_x": cx,
+            "principal_point_y": cy,
+            "distortion_k1": k1,
+            "distortion_k2": k2,
+            "q0": q[0], "q1": q[1], "q2": q[2], "q3": q[3],
+            "tx": float(tvec_flat[0]),
+            "ty": float(tvec_flat[1]),
+            "tz": float(tvec_flat[2]),
+            "derived_camera_world_tx": float(cam_world[0]),
+            "derived_camera_world_ty": float(cam_world[1]),
+            "derived_camera_world_tz": float(cam_world[2]),
+            "pixel_image_width": image_w,
+            "pixel_image_height": image_h,
+        },
+        "projected_lines": projected_lines,
+        "projected_points": projected_points,
+    }
+
+
+# ── segment-reprojection solver ───────────────────────────────────────────────
+
+_SEG_SAMPLES = 20   # bezier / line samples per traced segment
+_LINE_WEIGHT = 1.0  # relative to a single unweighted point residual
+
+
+def _eval_bezier(ctrl: np.ndarray, t: np.ndarray) -> np.ndarray:
+    """Evaluate cubic bezier at t ∈ [0,1]. ctrl: (4,2), returns (N,2)."""
+    one = 1 - t
+    return (one**3)[:, None] * ctrl[0] + \
+           (3 * one**2 * t)[:, None] * ctrl[1] + \
+           (3 * one * t**2)[:, None] * ctrl[2] + \
+           (t**3)[:, None] * ctrl[3]
+
+
+def _project(pts3d: np.ndarray, rvec: np.ndarray, tvec: np.ndarray,
+             fx: float, cx: float, cy: float,
+             k1: float, k2: float) -> np.ndarray:
+    """Project (N,3) world points to (N,2) image pixels using OpenCV model."""
+    K = np.array([[fx, 0, cx], [0, fx, cy], [0, 0, 1]], dtype=np.float64)
+    dist = np.array([k1, k2, 0.0, 0.0, 0.0])
+    proj, _ = cv2.projectPoints(
+        pts3d.astype(np.float32).reshape(-1, 1, 3),
+        rvec, tvec, K, dist,
+    )
+    return proj.reshape(-1, 2)
+
+
+def _unpack(x: np.ndarray):
+    """Unpack parameter vector → (rvec, tvec, fx, cx, cy, k1, k2)."""
+    rvec = x[0:3].reshape(3, 1)
+    tvec = x[3:6].reshape(3, 1)
+    fx, cx, cy, k1, k2 = float(x[6]), float(x[7]), float(x[8]), float(x[9]), float(x[10])
+    return rvec, tvec, fx, cx, cy, k1, k2
+
+
+def solve_segment(
+    placed: dict,
+    image_w: int, image_h: int,
+    preset: str, overrides: dict | None,
+    traced: dict,
+) -> dict:
+    """Joint point+line solver using scipy least_squares.
+
+    For each user-traced cubic bezier (a field line), we sample both the
+    bezier and the corresponding 3D line at the same t-values and treat the
+    image-space difference as additional residuals. This breaks the
+    (fx, tz, k1) degeneracy that the flat single-plane calibration suffers.
+    """
+    from scipy.optimize import least_squares
+
+    pts, names, image_pts, object_pts = _build_pts(placed, preset, overrides)
+    if len(image_pts) < 4:
+        raise ValueError(f"Need at least 4 placed points (have {len(image_pts)})")
+
+    image_pts_np = np.asarray(image_pts, dtype=np.float64)   # (N,2)
+    object_pts_np = np.asarray(object_pts, dtype=np.float64)  # (N,3)
+    n = len(image_pts)
+
+    # Build line residual targets from traced beziers
+    all_lines = {l.name: l for l in get_lines()}
+    seg_targets: list[np.ndarray] = []   # image coords, (S,2) each
+    seg_3d: list[np.ndarray] = []        # 3D world coords, (S,3) each
+    seg_names: list[str] = []
+    t_samp = np.linspace(0, 1, _SEG_SAMPLES)
+
+    for line_name, ctrl_raw in traced.items():
+        ctrl = np.asarray(ctrl_raw, dtype=np.float64)
+        if ctrl.shape != (4, 2):
+            continue
+        if line_name not in all_lines:
+            continue
+        line = all_lines[line_name]
+        p0 = np.asarray(pts[line.points[0]].p, dtype=np.float64)
+        p1 = np.asarray(pts[line.points[-1]].p, dtype=np.float64)
+        seg_targets.append(_eval_bezier(ctrl, t_samp))          # (S,2) image
+        seg_3d.append(p0 + (p1 - p0) * t_samp[:, None])        # (S,3) world
+        seg_names.append(line_name)
+
+    n_segs = len(seg_targets)
+    log.info("solve_segment: %d points, %d traced segments, image %dx%d",
+             n, n_segs, image_w, image_h)
+
+    # Point weights — same as _POINT_WEIGHTS
+    pt_w = np.array([math.sqrt(_POINT_WEIGHTS.get(nm, _POINT_WEIGHT_DEFAULT))
+                     for nm in names])  # (N,) applied per coordinate
+
+    def residuals(x: np.ndarray) -> np.ndarray:
+        rvec, tvec, fx, cx, cy, k1, k2 = _unpack(x)
+        if fx < 50 or fx > 200_000:
+            return np.full(2 * n + 2 * n_segs * _SEG_SAMPLES, 1e4)
+        try:
+            proj_pts = _project(object_pts_np, rvec, tvec, fx, cx, cy, k1, k2)
+        except Exception:
+            return np.full(2 * n + 2 * n_segs * _SEG_SAMPLES, 1e4)
+
+        # Point residuals (weighted)
+        pt_res = (proj_pts - image_pts_np) * pt_w[:, None]   # (N,2)
+
+        # Segment residuals
+        seg_res_parts = []
+        for tgt, line3d in zip(seg_targets, seg_3d):
+            try:
+                proj_line = _project(line3d, rvec, tvec, fx, cx, cy, k1, k2)
+            except Exception:
+                seg_res_parts.append(np.full((_SEG_SAMPLES, 2), 1e4))
+                continue
+            seg_res_parts.append((proj_line - tgt) * _LINE_WEIGHT)  # (S,2)
+
+        parts = [pt_res.ravel()]
+        if seg_res_parts:
+            parts.append(np.concatenate([s.ravel() for s in seg_res_parts]))
+        return np.concatenate(parts)
+
+    # Bounds: prevent runaway (rvec uses full rotation range; tvec generous for ceiling cams)
+    lo = np.array([-4.0]*3 + [-1e6]*3 + [50,    -image_w,  -image_h, -1.5, -1.0])
+    hi = np.array([ 4.0]*3 + [ 1e6]*3 + [200_000, 2*image_w, 2*image_h,  0.5,  2.0])
+
+    # Try multiple k1 seeds to escape the degenerate k1≈0 basin
+    _k1_seeds = [-0.5, -0.3, -0.15, 0.0, 0.1]
+    best_result, best_cost = None, np.inf
+    for k1_seed in _k1_seeds:
+        rms0, K0, dist0, rvec0, tvec0 = _cv2_solve_fixed(
+            image_pts_np.reshape(-1, 1, 2).astype(np.float32),
+            object_pts_np.reshape(-1, 1, 3).astype(np.float32),
+            image_w, image_h, k1_seed, 0.0, False,
+        )
+        x0 = np.concatenate([
+            rvec0.flatten(), tvec0.flatten(),
+            [float(K0[0, 0]), image_w / 2.0, image_h / 2.0, k1_seed, 0.0],
+        ])
+        x0 = np.clip(x0, lo, hi)
+        r = least_squares(
+            residuals, x0,
+            bounds=(lo, hi),
+            method="trf",
+            ftol=1e-8, xtol=1e-8, gtol=1e-8,
+            max_nfev=2000,
+            x_scale="jac",   # auto-rescale to handle mm vs radian vs pixel mix
+            loss="linear",
+        )
+        log.debug("seed k1=%.2f → cost=%.1f nfev=%d", k1_seed, r.cost, r.nfev)
+        if r.cost < best_cost:
+            best_cost, best_result = r.cost, r
+    result = best_result
+    log.info("solve_segment: best_cost=%.3f nfev_total≤%d", best_cost, len(_k1_seeds) * 2000)
+
+    rvec, tvec, fx, cx, cy, k1, k2 = _unpack(result.x)
+    K = np.array([[fx, 0, cx], [0, fx, cy], [0, 0, 1]], dtype=np.float64)
+    dist = np.array([k1, k2, 0.0, 0.0, 0.0])
+
+    # Compute plain pixel RMS on placed points for UI display
+    proj_pts = _project(object_pts_np, rvec, tvec, fx, cx, cy, k1, k2)
+    rms_px = float(np.sqrt(np.mean(np.sum((proj_pts - image_pts_np)**2, axis=1))))
+
+    distortion_dof = 2
+    n_lines = n_segs
+
+    R, _ = cv2.Rodrigues(rvec)
+    cam_world = (-R.T @ tvec.flatten()).flatten()
+    q = _rvec_to_quat(rvec)
+    tvec_flat = tvec.flatten()
+    log.info("result: rms=%.3f px  fx=%.1f  k1=%.4f  k2=%.4f  tz=%.0f mm",
+             rms_px, fx, k1, k2, cam_world[2])
+
+    # Project all field lines and points for overlay
+    projected_lines = []
+    for line in get_lines():
+        endpoints = [pts[line.points[0]].p, pts[line.points[-1]].p]
+        t = np.linspace(0, 1, SAMPLES_PER_LINE)
+        p0 = np.asarray(endpoints[0]); p1 = np.asarray(endpoints[1])
+        poly3d = (p0[None, :] + (p1 - p0)[None, :] * t[:, None])
+        img_proj = _project(poly3d, rvec, tvec, fx, cx, cy, k1, k2)
+        ctrl = _fit_bezier_to_polyline(img_proj)
+        projected_lines.append({"name": line.name, "ctrl": ctrl})
+
+    all_3d = np.asarray([pts[nm].p for nm in pts], dtype=np.float64)
+    proj_all = _project(all_3d, rvec, tvec, fx, cx, cy, k1, k2)
+    projected_points = {nm: proj_all[i].tolist() for i, nm in enumerate(pts.keys())}
+
+    return {
+        "rms_px": rms_px,
+        "distortion_dof": distortion_dof,
+        "fixed_k1": None,
+        "fixed_k2": None,
+        "free_principal_point": True,
+        "n_points": n,
+        "n_lines": n_lines,
+        "segment_solver": True,
         "calibration": {
             "focal_length": fx,
             "principal_point_x": cx,
