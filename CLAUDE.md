@@ -77,10 +77,15 @@ principal point unlock only when N supports them:
 | 5    | + k1                                            |
 | 6–8  | + k2                                            |
 | ≥ 9  | + cx, cy (principal point)                      |
+| ≥ 10 | + fy (aspect), k3, p1, p2 (tangential) — bundled|
 
-Always: fy = fx (aspect locked), k3 = 0, p1 = p2 = 0 (YAML format doesn't
-carry them). Don't add more free intrinsics without first widening the YAML
-schema — downstream consumers read only `distortion_k1, distortion_k2`.
+The wider intrinsics unlock as a single bundle at N ≥ 10. Verified
+empirically: adding any subset alone (just k3, or just tangential) tends to
+land in a worse local minimum than the narrow model; they only stabilize
+together. The YAML schema now carries `focal_length`, `focal_length_y`,
+`distortion_k1`, `distortion_k2`, `distortion_k3`, `distortion_p1`,
+`distortion_p2` — downstream consumers must read all of these to reproduce
+the projection exactly.
 
 ### Frontend interaction model
 - **Pickup-and-drop, not drag.** Click a point name (sidebar) OR an existing

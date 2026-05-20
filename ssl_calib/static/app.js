@@ -20,13 +20,13 @@ const state = {
   activePoint: null,                    // selected in sidebar/canvas
   placing: null,                        // name of the point being placed
   lastCalibration: null,
-  draggingPoint: null,
-  // Traced beziers for known-straight field lines. Each entry stores just the
-  // two free mid-handles; endpoints follow the line's placed corner points.
-  traced: new Map(),                    // lineName -> [[h1x,h1y], [h2x,h2y]]
-  selectedLine: null,                   // lineName currently showing handles
-  placingHandle: null,                  // { line, index } when a handle is being moved
+  // Viewport in image-space units. Scroll-wheel adjusts (w, h); left-drag adjusts (x, y).
+  view: { x: 0, y: 0, w: 0, h: 0 },
+  pan: null,                            // active background-pointer drag: { startScreenX/Y, startViewX/Y, panning, pointerId }
 };
+
+const MIN_VIEW_FRAC = 1 / 40;  // max zoom-in: image is 40× wider than view
+const PAN_THRESHOLD_PX = 4;
 
 const svg = document.getElementById("canvas");
 const presetSel = document.getElementById("preset");
@@ -47,9 +47,6 @@ const k2Slider = document.getElementById("k2-slider");
 const k2Value = document.getElementById("k2-value");
 const k2Auto = document.getElementById("k2-auto");
 const k2Reset = document.getElementById("k2-reset");
-const btnRefine = document.getElementById("refine-traces");
-const refineCount = document.getElementById("refine-count");
-
 // null = auto (solver chooses); number = user-locked value
 let fixedK1 = null;
 let fixedK2 = null;
@@ -79,9 +76,10 @@ async function init() {
   await new Promise((res, rej) => { img.onload = res; img.onerror = rej; });
   state.imgW = img.naturalWidth;
   state.imgH = img.naturalHeight;
+  state.view = { x: 0, y: 0, w: state.imgW, h: state.imgH };
   setCaption("cap-dims", `${state.imgW} × ${state.imgH}`);
-  svg.setAttribute("viewBox", `0 0 ${state.imgW} ${state.imgH}`);
   svg.setAttribute("preserveAspectRatio", "xMidYMid meet");
+  applyView();
   const imgEl = document.createElementNS(SVG_NS, "image");
   imgEl.id = "field-image";
   imgEl.setAttribute("href", "/image");
@@ -92,15 +90,17 @@ async function init() {
   svg.appendChild(createLoupeGroup());
 
   svg.addEventListener("pointermove", (e) => {
-    if (state.placing || state.placingHandle) {
+    onSvgPointerMoveDrag(e);
+    if (state.pan?.panning) return;  // suppress placing-side-effects while actively panning
+    if (state.placing) {
       const [x, y] = svgPointFromEvent(e);
       showLoupeAt(x, y);
-      if (state.placingHandle) updateHandlePreview(x, y);
     }
   });
-  svg.addEventListener("pointerleave", () => {
-    if (!state.draggingPoint) hideLoupe();
-  });
+  svg.addEventListener("pointerup", onSvgPointerUpDrag);
+  svg.addEventListener("pointercancel", onSvgPointerUpDrag);
+  svg.addEventListener("pointerleave", () => { hideLoupe(); });
+  svg.addEventListener("wheel", onSvgWheel, { passive: false });
 
   presetSel.addEventListener("change", onPresetChange);
   for (const f of ["length", "width", "goal_width", "defense_depth", "defense_width", "penalty_mark"]) {
@@ -140,23 +140,11 @@ async function init() {
     if (state.placed.size >= 4) onCalibrate();
   });
 
-  btnRefine.addEventListener("click", onRefine);
-  // Capture-phase: while a handle is being placed, the next click commits
-  // it — regardless of which descendant element it lands on (handles and
-  // bezier hit-paths normally stopPropagation, hiding the click from the
-  // bubble-phase SVG handler below).
-  svg.addEventListener("pointerdown", (e) => {
-    if (state.placingHandle) {
-      commitHandleAt(svgPointFromEvent(e));
-      e.stopPropagation();
-      e.preventDefault();
-    }
-  }, true);
   svg.addEventListener("pointerdown", onSvgPointerDown);
   document.addEventListener("keydown", (e) => {
     const inField = ["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement?.tagName);
     if (inField) return;
-    if (e.key === "Escape") { cancelPlacing(); cancelPlacingHandle(); state.selectedLine = null; refreshAll(); }
+    if (e.key === "Escape") { cancelPlacing(); refreshAll(); }
     else if (e.key === "Enter" && !btnCalibrate.disabled) onCalibrate();
     else if (e.key === "h" && !e.repeat) setHighlightLines(true);
   });
@@ -337,12 +325,53 @@ function updateTraceBanner() {
 
 function svgPointFromEvent(evt) {
   const rect = svg.getBoundingClientRect();
-  const vbW = state.imgW, vbH = state.imgH;
+  const vbW = state.view.w, vbH = state.view.h;
   const scale = Math.min(rect.width / vbW, rect.height / vbH);
   const drawnW = vbW * scale, drawnH = vbH * scale;
   const offX = (rect.width - drawnW) / 2;
   const offY = (rect.height - drawnH) / 2;
-  return [(evt.clientX - rect.left - offX) / scale, (evt.clientY - rect.top - offY) / scale];
+  return [
+    state.view.x + (evt.clientX - rect.left - offX) / scale,
+    state.view.y + (evt.clientY - rect.top - offY) / scale,
+  ];
+}
+
+function applyView() {
+  svg.setAttribute("viewBox", `${state.view.x} ${state.view.y} ${state.view.w} ${state.view.h}`);
+}
+
+// Screen-pixel size of one image-unit, accounting for letterboxing under preserveAspectRatio="meet".
+function screenScale() {
+  const rect = svg.getBoundingClientRect();
+  return Math.min(rect.width / state.view.w, rect.height / state.view.h);
+}
+
+function setView(x, y, w, h) {
+  const minW = state.imgW * MIN_VIEW_FRAC;
+  const maxW = state.imgW;
+  w = Math.max(minW, Math.min(maxW, w));
+  h = w * (state.imgH / state.imgW);
+  // Keep the view fully inside the image so the field always covers the canvas.
+  x = Math.max(0, Math.min(state.imgW - w, x));
+  y = Math.max(0, Math.min(state.imgH - h, y));
+  state.view = { x, y, w, h };
+  applyView();
+}
+
+function zoomAt(imgX, imgY, factor) {
+  const newW = state.view.w / factor;
+  const newH = state.view.h / factor;
+  const fracX = (imgX - state.view.x) / state.view.w;
+  const fracY = (imgY - state.view.y) / state.view.h;
+  setView(imgX - fracX * newW, imgY - fracY * newH, newW, newH);
+}
+
+function onSvgWheel(evt) {
+  evt.preventDefault();
+  const [px, py] = svgPointFromEvent(evt);
+  // Exponential zoom — equal scroll deltas produce equal multiplicative steps.
+  const factor = Math.exp(-evt.deltaY * 0.0015);
+  zoomAt(px, py, factor);
 }
 
 function commitPlacingAt(xy) {
@@ -356,89 +385,43 @@ function commitPlacingAt(xy) {
   return true;
 }
 
-// ── traced field lines ────────────────────────────────────────────────────
-
-function lineEndpoints(line) {
-  const a = state.placed.get(line.points[0]);
-  const b = state.placed.get(line.points[line.points.length - 1]);
-  return a && b ? [a, b] : null;
-}
-
-function availableLines() {
-  return state.geometry.lines.filter(lineEndpoints);
-}
-
-// Serialize traced beziers for the server: only lines the user actually moved
-// handles on, expanded to the full 4-point cubic.
-function tracedPayload() {
-  const out = {};
-  for (const line of availableLines()) {
-    if (!state.traced.has(line.name)) continue;
-    out[line.name] = tracedCtrl(line);
-  }
-  return out;
-}
-
-function pruneTraced() {
-  const avail = new Set(availableLines().map((l) => l.name));
-  for (const k of [...state.traced.keys()]) if (!avail.has(k)) state.traced.delete(k);
-  if (state.selectedLine && !avail.has(state.selectedLine)) state.selectedLine = null;
-  if (state.placingHandle && !avail.has(state.placingHandle.line)) cancelPlacingHandle();
-}
-
-function tracedCtrl(line) {
-  const [P0, P3] = lineEndpoints(line);
-  const handles = state.traced.get(line.name) || [
-    [P0[0] + (P3[0] - P0[0]) / 3, P0[1] + (P3[1] - P0[1]) / 3],
-    [P0[0] + 2 * (P3[0] - P0[0]) / 3, P0[1] + 2 * (P3[1] - P0[1]) / 3],
-  ];
-  return [P0, handles[0], handles[1], P3];
-}
-
-function startPlacingHandle(lineName, idx) {
-  if (state.placing) cancelPlacing();
-  state.placingHandle = { line: lineName, index: idx };
-  state.selectedLine = lineName;
-  refreshAll();
-}
-
-function updateHandlePreview(x, y) {
-  if (!state.placingHandle) return;
-  const line = state.geometry.lines.find((l) => l.name === state.placingHandle.line);
-  if (!line || !lineEndpoints(line)) return;
-  const ctrl = tracedCtrl(line);
-  const handles = [ctrl[1].slice(), ctrl[2].slice()];
-  handles[state.placingHandle.index] = [x, y];
-  const isNewTrace = !state.traced.has(line.name);
-  state.traced.set(line.name, handles);
-  if (isNewTrace) refreshRefineEnabled();
-  redraw();
-}
-
-function commitHandleAt(xy) {
-  if (!state.placingHandle) return;
-  updateHandlePreview(xy[0], xy[1]);
-  state.placingHandle = null;
-  hideLoupe();
-  refreshAll();
-}
-
-function cancelPlacingHandle() {
-  if (!state.placingHandle) return;
-  state.placingHandle = null;
-  hideLoupe();
-  refreshAll();
-}
-
 function onSvgPointerDown(evt) {
   if (evt.target.classList?.contains("point-marker")) return;
   if (evt.target.classList?.contains("ghost-marker")) return;
-  if (evt.target.classList?.contains("trace-handle")) return;
-  // Clicking the bezier itself toggles selection (handled on the path element).
-  if (evt.target.classList?.contains("trace-hit")) return;
-  if (state.placingHandle) { commitHandleAt(svgPointFromEvent(evt)); return; }
+  if (evt.button !== 0) return;
+  state.pan = {
+    startScreenX: evt.clientX, startScreenY: evt.clientY,
+    startViewX: state.view.x, startViewY: state.view.y,
+    panning: false,
+    pointerId: evt.pointerId,
+  };
+  try { svg.setPointerCapture(evt.pointerId); } catch {}
+}
+
+function onSvgPointerMoveDrag(evt) {
+  if (!state.pan || state.pan.pointerId !== evt.pointerId) return;
+  const dx = evt.clientX - state.pan.startScreenX;
+  const dy = evt.clientY - state.pan.startScreenY;
+  if (!state.pan.panning && Math.hypot(dx, dy) > PAN_THRESHOLD_PX) {
+    state.pan.panning = true;
+    svg.classList.add("panning");
+    hideLoupe();
+  }
+  if (state.pan.panning) {
+    const s = screenScale();
+    setView(state.pan.startViewX - dx / s, state.pan.startViewY - dy / s, state.view.w, state.view.h);
+  }
+}
+
+function onSvgPointerUpDrag(evt) {
+  if (!state.pan || state.pan.pointerId !== evt.pointerId) return;
+  const wasPan = state.pan.panning;
+  try { svg.releasePointerCapture(evt.pointerId); } catch {}
+  svg.classList.remove("panning");
+  state.pan = null;
+  if (wasPan) return;
+  // No drag → treat as click on the background.
   if (state.placing) { commitPlacingAt(svgPointFromEvent(evt)); return; }
-  if (state.selectedLine) { state.selectedLine = null; refreshAll(); }
 }
 
 const LOUPE_ZOOM = 5;
@@ -496,19 +479,18 @@ function createLoupeGroup() {
 }
 
 function loupeRadiusImg() {
-  const rect = svg.getBoundingClientRect();
-  const scale = Math.min(rect.width / state.imgW, rect.height / state.imgH);
+  // Use the current view (not full image) so the loupe stays ~constant on screen across zoom levels.
   const displayR = 55; // ~110px diameter on screen
-  return displayR / Math.max(scale, 1e-6);
+  return displayR / Math.max(screenScale(), 1e-6);
 }
 
 function showLoupeAt(tx, ty) {
   const loupeR = loupeRadiusImg();
   let dx = loupeR * 1.25;
   let dy = -loupeR * 1.25;
-  // flip away from edges so the loupe never clips off-canvas
-  if (tx + dx + loupeR > state.imgW) dx = -dx;
-  if (ty + dy - loupeR < 0) dy = -dy;
+  // flip away from view edges so the loupe never clips off-canvas
+  if (tx + dx + loupeR > state.view.x + state.view.w) dx = -dx;
+  if (ty + dy - loupeR < state.view.y) dy = -dy;
   const lx = tx + dx;
   const ly = ty + dy;
 
@@ -553,8 +535,6 @@ function hideLoupe() {
 }
 
 function redraw() {
-  pruneTraced();
-
   // Strip transient children; keep persistent layers (field image, loupe — both have ids).
   for (let i = svg.childNodes.length - 1; i >= 0; i--) {
     const c = svg.childNodes[i];
@@ -569,9 +549,6 @@ function redraw() {
     path.setAttribute("class", "bezier-path projected");
     svg.appendChild(path);
   }
-
-  // 1b. user-traced beziers (above projected, below markers)
-  drawTracedLines();
 
   // 2. predicted (ghost) markers for unplaced points
   for (const [name, xy] of state.projectedPoints) {
@@ -612,59 +589,6 @@ function redraw() {
 function bezierPathD(ctrl) {
   const [a, b, c, d] = ctrl;
   return `M ${a[0]} ${a[1]} C ${b[0]} ${b[1]}, ${c[0]} ${c[1]}, ${d[0]} ${d[1]}`;
-}
-
-function drawTracedLines() {
-  for (const line of availableLines()) {
-    const ctrl = tracedCtrl(line);
-    const selected = state.selectedLine === line.name;
-    const d = bezierPathD(ctrl);
-
-    // wide invisible hit area for easier clicking
-    const hit = document.createElementNS(SVG_NS, "path");
-    hit.setAttribute("d", d);
-    hit.setAttribute("class", "trace-hit");
-    hit.dataset.line = line.name;
-    hit.addEventListener("pointerdown", (e) => {
-      e.stopPropagation();
-      if (state.placingHandle) { commitHandleAt(svgPointFromEvent(e)); return; }
-      if (state.placing) { commitPlacingAt(svgPointFromEvent(e)); return; }
-      state.selectedLine = selected ? null : line.name;
-      refreshAll();
-    });
-    svg.appendChild(hit);
-
-    const path = document.createElementNS(SVG_NS, "path");
-    path.setAttribute("d", d);
-    path.setAttribute("class", "trace-path" + (selected ? " selected" : ""));
-    svg.appendChild(path);
-
-    if (!selected) continue;
-
-    // tangent guides from each anchor to its handle
-    const guide = document.createElementNS(SVG_NS, "path");
-    guide.setAttribute("d",
-      `M ${ctrl[0][0]} ${ctrl[0][1]} L ${ctrl[1][0]} ${ctrl[1][1]} ` +
-      `M ${ctrl[3][0]} ${ctrl[3][1]} L ${ctrl[2][0]} ${ctrl[2][1]}`);
-    guide.setAttribute("class", "trace-guide");
-    svg.appendChild(guide);
-
-    for (const idx of [0, 1]) {
-      const [hx, hy] = ctrl[idx + 1];
-      const placing = state.placingHandle?.line === line.name && state.placingHandle?.index === idx;
-      const h = document.createElementNS(SVG_NS, "circle");
-      h.setAttribute("cx", hx); h.setAttribute("cy", hy);
-      h.setAttribute("r", markerR() * 0.9);
-      h.setAttribute("class", "trace-handle" + (placing ? " placing" : ""));
-      h.addEventListener("pointerdown", (e) => {
-        e.stopPropagation();
-        e.preventDefault();
-        startPlacingHandle(line.name, idx);
-        showLoupeAt(hx, hy);
-      });
-      svg.appendChild(h);
-    }
-  }
 }
 
 function markerR() { return Math.max(state.imgW, state.imgH) * 0.005; }
@@ -747,7 +671,6 @@ function refreshAll() {
   renderSidebarPoints();
   refreshStatus();
   refreshCanvasPrompt();
-  refreshRefineEnabled();
   redraw();
 }
 
@@ -756,39 +679,23 @@ function setCaption(id, value) {
   if (el) el.textContent = value;
 }
 
-async function onRefine() {
-  if (state.placed.size < 4) {
-    setStatus(`Need at least 4 placed points (have ${state.placed.size}).`, "err");
-    return;
-  }
-  const traced = tracedPayload();
-  if (Object.keys(traced).length === 0) {
-    setStatus("Drag a handle on a projected line to trace the real line first.", "err");
-    return;
-  }
-  await onCalibrate({ useSegment: true });
-}
-
-async function onCalibrate({ useSegment = false } = {}) {
+async function onCalibrate() {
   if (state.placed.size < 4) {
     setStatus(`Need at least 4 placed points (have ${state.placed.size}).`, "err");
     return;
   }
   const overrides = getOverrides();
   if (overrides === undefined) return;
-  setStatus(useSegment ? "Refining with traces…" : "Solving…");
+  setStatus("Solving…");
   btnCalibrate.disabled = true;
-  btnRefine.disabled = true;
   try {
     const placed = Object.fromEntries(state.placed);
-    const traced = tracedPayload();
     const resp = await fetch("/calibrate", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
-        placed, traced, image_w: state.imgW, image_h: state.imgH,
+        placed, image_w: state.imgW, image_h: state.imgH,
         preset: presetSel.value, overrides,
-        use_segment: useSegment,
         ...(fixedK1 !== null ? { fixed_k1: fixedK1 } : {}),
         ...(fixedK2 !== null ? { fixed_k2: fixedK2 } : {}),
       }),
@@ -820,40 +727,22 @@ async function onCalibrate({ useSegment = false } = {}) {
       k2Auto.hidden = false;
     }
     const bothLocked = k1Locked && k2Locked;
-    let msg, msgKind;
-    if (data.segment_solver) {
-      const k1v = data.calibration.distortion_k1.toFixed(3);
-      const k2v = data.calibration.distortion_k2.toFixed(3);
-      const tz = data.calibration.derived_camera_world_tz;
-      msg = `Segment solver — RMS ${data.rms_px.toFixed(2)} px · k1=${k1v} k2=${k2v} · tz=${(tz/1000).toFixed(2)} m (${data.n_lines} lines).`;
-      msgKind = "ok";
-    } else {
-      const pp = data.free_principal_point ? "free pp" : "fixed pp";
-      msg = `Solved — RMS ${data.rms_px.toFixed(2)} px (`;
-      msg += k1Locked ? `k1=${data.fixed_k1.toFixed(2)}` : `k1${dof >= 1 ? "" : "=0"}`;
-      msg += ", ";
-      msg += k2Locked ? `k2=${data.fixed_k2.toFixed(2)}` : `k2${dof >= 2 ? "" : "=0"}`;
-      msg += `, ${pp}).`;
-      if (!bothLocked) {
-        if (dof === 0) msg += ` Lines will appear straight — place a 5th point to unlock k1.`;
-        else if (dof === 1) msg += ` Place a 6th point to unlock k2.`;
-        else if (!data.free_principal_point) msg += ` Place a 9th point to free the principal point.`;
-      }
-      msgKind = dof === 0 && !bothLocked ? "" : "ok";
+    let msg = `Solved — RMS ${data.rms_px.toFixed(2)} px (`;
+    msg += k1Locked ? `k1=${data.fixed_k1.toFixed(2)}` : `k1${dof >= 1 ? "" : "=0"}`;
+    msg += ", ";
+    msg += k2Locked ? `k2=${data.fixed_k2.toFixed(2)}` : `k2${dof >= 2 ? "" : "=0"}`;
+    msg += `, ${pp}).`;
+    if (!bothLocked) {
+      if (dof === 0) msg += ` Lines will appear straight — place a 5th point to unlock k1.`;
+      else if (dof === 1) msg += ` Place a 6th point to unlock k2.`;
+      else if (!data.free_principal_point) msg += ` Place a 9th point to free the principal point.`;
     }
-    setStatus(msg, msgKind);
+    setStatus(msg, dof === 0 && !bothLocked ? "" : "ok");
   } catch (e) {
     setStatus(`Error: ${e}`, "err");
   } finally {
     btnCalibrate.disabled = false;
-    refreshRefineEnabled();
   }
-}
-
-function refreshRefineEnabled() {
-  const nTraces = state.traced ? state.traced.size : 0;
-  btnRefine.disabled = state.placed.size < 4 || nTraces === 0;
-  refineCount.textContent = nTraces > 0 ? `(${nTraces})` : "";
 }
 
 function refreshSaveHint() {
@@ -885,7 +774,6 @@ async function onSave() {
       preset: presetSel.value,
       overrides,
       placed: Object.fromEntries(state.placed),
-      traced: tracedPayload(),
     }),
   });
   const data = await resp.json();
@@ -952,14 +840,6 @@ async function onLoadSelect() {
     }
     await fetchGeometry();
     state.placed = new Map(Object.entries(session.placed || {}));
-    // Sessions persist the full 4-point ctrl; we keep only the two free handles
-    // and re-derive endpoints from placed corners on every render.
-    state.traced = new Map();
-    for (const [lineName, ctrl] of Object.entries(session.traced || {})) {
-      if (Array.isArray(ctrl) && ctrl.length === 4) {
-        state.traced.set(lineName, [ctrl[1], ctrl[2]]);
-      }
-    }
     saveName.value = name;
     localStorage.setItem("ssl_calib_name", name);
     refreshSaveHint();

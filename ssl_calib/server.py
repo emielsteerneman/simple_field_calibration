@@ -57,28 +57,15 @@ def build_app(image_path: Path, calibrations_dir: Path, cam_id: int) -> web.Appl
         try:
             fk1 = body.get("fixed_k1")
             fk2 = body.get("fixed_k2")
-            traced = body.get("traced") or {}
-            use_segment = bool(body.get("use_segment")) and bool(traced)
-            if use_segment:
-                result = solve.solve_segment(
-                    placed=body["placed"],
-                    image_w=int(body["image_w"]),
-                    image_h=int(body["image_h"]),
-                    preset=body.get("preset", "divB"),
-                    overrides=body.get("overrides"),
-                    traced=traced,
-                )
-            else:
-                result = solve.solve(
-                    placed=body["placed"],
-                    image_w=int(body["image_w"]),
-                    image_h=int(body["image_h"]),
-                    preset=body.get("preset", "divB"),
-                    overrides=body.get("overrides"),
-                    traced=traced or None,
-                    fixed_k1=float(fk1) if fk1 is not None else None,
-                    fixed_k2=float(fk2) if fk2 is not None else None,
-                )
+            result = solve.solve(
+                placed=body["placed"],
+                image_w=int(body["image_w"]),
+                image_h=int(body["image_h"]),
+                preset=body.get("preset", "divB"),
+                overrides=body.get("overrides"),
+                fixed_k1=float(fk1) if fk1 is not None else None,
+                fixed_k2=float(fk2) if fk2 is not None else None,
+            )
         except ValueError as e:
             return web.json_response({"error": str(e)}, status=400)
         except Exception as e:
@@ -105,7 +92,6 @@ def build_app(image_path: Path, calibrations_dir: Path, cam_id: int) -> web.Appl
             "preset": body.get("preset", "divB"),
             "overrides": body.get("overrides"),
             "placed": body.get("placed", {}),
-            "traced": body.get("traced", {}),
         }
         session_path = calibrations_dir / f"{name}.session.json"
         session_path.write_text(json.dumps(session, indent=2))

@@ -59,23 +59,29 @@ data accumulates:
 | 5    | `fx`, `k1`, pose                                           |
 | 6–8  | `fx`, `k1`, `k2`, pose                                     |
 | ≥ 9  | `fx`, `cx`, `cy`, `k1`, `k2`, pose                         |
+| ≥ 10 | + `fy`, `k3`, `p1`, `p2` (full Brown-Conrady model)        |
 
 Principal point stays frozen at `(W/2, H/2)` below N = 9 because single-view
 intrinsic calibration is fragile with sparse data — letting `cx, cy` float
 early lets them absorb pose error instead of capturing real optical offset.
 
-`k3`, `p1`, `p2` are always frozen at 0; the SSL YAML format only carries
-`k1, k2`.
+At N ≥ 10 the full Brown-Conrady model unlocks as a single bundle. Adding
+tangential, `k3`, or free aspect ratio in isolation lands the optimizer in a
+worse basin than the narrow model — they only stabilize together.
 
 ### Output YAML
 
 ```yaml
 camera_id: 0
-focal_length: ...
+focal_length: ...      # fx
+focal_length_y: ...    # fy (= fx when aspect is locked)
 principal_point_x: ...
 principal_point_y: ...
 distortion_k1: ...
 distortion_k2: ...
+distortion_k3: ...
+distortion_p1: ...
+distortion_p2: ...
 q0: ...   # rotation as quaternion
 q1: ...
 q2: ...
@@ -129,10 +135,11 @@ scale a bare ball disc is easy to miss.
 
 - **Single image for calibration only.** No multi-image / chessboard sweep.
 - **Straight lines only.** The centre circle is not modelled in v1.
-- **Pinhole + radial(k1, k2) camera model.** No tangential distortion, no
-  fisheye. For lenses with strong tangential or higher-order radial distortion,
-  intrinsics should be calibrated separately from a chessboard sequence and
-  this tool used only for pose.
+- **Pinhole + full Brown-Conrady camera model.** Radial (`k1, k2, k3`) and
+  tangential (`p1, p2`) distortion are all fit at N ≥ 10. No fisheye / rational
+  model. For lenses with extreme distortion that the Brown-Conrady model can't
+  capture, intrinsics should be calibrated separately from a chessboard
+  sequence and this tool used only for pose.
 - **Single-view K is fundamentally fragile.** Focal length and translation
   along the view axis are partially degenerate. ~17 well-placed points
   generally give RMS < 1 px on SSL setups; if you can't get under ~2 px,
